@@ -36,9 +36,9 @@ OVERRIDES = {
     "交流群": "交流社群", "退出 Muse Switcher": "結束 Muse Switcher", "實現": "實作",
     "最充裕號": "額度最多的帳號", "充裕號": "充裕帳號", "多號": "多帳號", "切號": "切換帳號",
     "選號": "選擇帳號", "上下號": "切換上下帳號", "跨號": "跨帳號", "主號": "主帳號", "該號": "該帳號",
-    "此號": "此帳號", "工作臺": "工作台", "平臺": "平台", "後臺": "後台", "前臺": "前台", "控制臺": "控制台", "許可權": "權限", "核準": "核准", "換號": "換帳號", "帳號號": "帳號", "目錄": "資料夾", "文件夾": "資料夾",
+    "此號": "此帳號", "工作臺": "工作台", "平臺": "平台", "後臺": "後台", "前臺": "前台", "控制臺": "控制台", "許可權": "權限", "核準": "核准", "互聯": "連線", "移動端": "行動裝置", "端到端": "端對端", "頂欄": "頂端列", "錄屏": "螢幕錄影", "通過一個": "透過一個", "換號": "換帳號", "帳號號": "帳號", "目錄": "資料夾", "文件夾": "資料夾",
 }
-REGEX_OVERRIDES = [(r"工作流(?!程)", "工作流程")]
+REGEX_OVERRIDES = [(r"工作流(?!程)", "工作流程"), (r"區域網(?!路)", "區域網路")]
 # Standalone 埠 (from 端口) -> 連接埠, but not when already 連接埠.
 PORT_RE = re.compile(r"(?<!連接)埠")
 CHAR_OVERRIDES = {"账": "帳", "帐": "帳"}
@@ -70,7 +70,7 @@ def char_level(s: str) -> str:
 
 
 files = []
-for pat in ["src/renderer/*.ts", "src/shared/*.ts", "windows/src-tauri/src/*.rs", "src/renderer/index.html"]:
+for pat in ["src/renderer/*.ts", "src/shared/*.ts", "src/mobile/*.ts", "src/mobile/index.html", "src/mobile/public/*.webmanifest", "windows/src-tauri/src/*.rs", "src/renderer/index.html"]:
     files += [f for f in glob.glob(f"{ROOT}/{pat}") if not f.endswith("zh-tw-data.ts")]
 runs = set()
 for f in files:
