@@ -100,6 +100,7 @@ import {
 } from "./group-share-card";
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
 import { applyEnglishDomPass, pickLocalizedReleaseNotes, translateZhToEn } from "./i18n-dom";
+import { applyTaiwanDomPass, setTaiwanChineseEnabled } from "./zh-tw";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 
 const api: MuseDesktopApi = createNativeMuseApi();
@@ -851,6 +852,14 @@ function esc(s: unknown): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+let taiwanChineseOn: boolean | null = null;
+function syncTaiwanChinese(lang: string): void {
+  const on = lang !== "en-US";
+  if (on === taiwanChineseOn) return;
+  taiwanChineseOn = on;
+  setTaiwanChineseEnabled(on);
 }
 
 function showToast(text: string, isError = false): void {
@@ -1607,7 +1616,7 @@ function renderTopBar(): string {
         <button class="top-icon-btn ${snapshot.relayState?.running ? "has-online-dot" : ""}" id="btn-open-relay-modal" data-no-drag="1" title="${snapshot.relayState?.running ? bi("手机互联运行中 · 点击查看扫码配对", "Mobile Relay running") : bi("手机互联（Muse Relay）· 手机扫码连接多个 Muse 账号", "Mobile Relay Pairing")}">${ICO.phone}</button>
         <button class="top-icon-btn ${sec === "sync" ? "active" : ""}" data-nav="sync" data-no-drag="1" title="加密备份与 WebDAV 同步">${ICO.sync}</button>
         <button class="top-icon-btn ${sec === "settings" ? "active" : ""}" data-nav="settings" data-no-drag="1" title="偏好设置与检查更新">${ICO.settings}</button>
-        <button class="top-icon-btn top-lang-btn" id="btn-toggle-lang" data-no-drag="1" data-no-i18n="1" title="${resolveLang(languagePref) === "zh-CN" ? "Switch to English" : "切换为简体中文"}">${resolveLang(languagePref) === "zh-CN" ? "EN" : "中"}</button>
+        <button class="top-icon-btn top-lang-btn" id="btn-toggle-lang" data-no-drag="1" data-no-i18n="1" title="${resolveLang(languagePref) === "zh-CN" ? "Switch to English" : "切換為繁體中文"}">${resolveLang(languagePref) === "zh-CN" ? "EN" : "中"}</button>
         <button class="top-icon-btn" id="btn-toggle-theme" data-no-drag="1" title="切换深浅色主题">${isDark ? ICO.sun : ICO.moon}</button>
         <div class="top-divider"></div>
         ${primaryCta}
@@ -6164,6 +6173,8 @@ function render(): void {
       existingFeed.innerHTML = nextFeedHtml;
       if (resolvedLang === "en-US") {
         applyEnglishDomPass(existingFeed);
+      } else {
+        applyTaiwanDomPass(existingFeed);
       }
       bindGroupFeedEvents();
       if (wasNearBottom) existingFeed.scrollTop = existingFeed.scrollHeight;
@@ -6216,7 +6227,10 @@ function render(): void {
   modalNeedsAnim = false;
   if (resolvedLang === "en-US") {
     applyEnglishDomPass(root);
+  } else {
+    applyTaiwanDomPass(root);
   }
+  syncTaiwanChinese(resolvedLang);
 
   bindEvents();
   requestAnimationFrame(reportStageLayout);
