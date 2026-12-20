@@ -4080,7 +4080,7 @@ function renderSyncStage(): string {
                           <button class="btn sm" id="btn-rv-backup-one">${ICO.upload} ${bi("仅备份此号", "Backup This")}</button>
                         </div>
                       </div>
-                      <textarea id="rv-soul-text" class="input rv-textarea" rows="5" data-no-i18n="1" placeholder="${bi("# Soul&#10;- 擅长领域：全栈审计 / 架构设计&#10;- 输出风格：先给结论再给步骤&#10;- 长期偏好：...", "# Soul&#10;- Role &amp; strengths&#10;- Preferred tone &amp; constraints")}">${esc(activeSoulText)}</textarea>
+                      <textarea id="rv-soul-text" class="input rv-textarea" rows="5" placeholder="${bi("# Soul&#10;- 擅长领域：全栈审计 / 架构设计&#10;- 输出风格：先给结论再给步骤&#10;- 长期偏好：...", "# Soul&#10;- Role &amp; strengths&#10;- Preferred tone &amp; constraints")}">${esc(activeSoulText)}</textarea>
                     </div>
                   `
               }
@@ -4494,7 +4494,7 @@ function renderSettingsStage(): string {
               </div>
               <select id="set-language" class="select" style="width:140px">
                 <option value="auto" ${languagePref === "auto" ? "selected" : ""}>${t("settingsLangAuto", languagePref)}</option>
-                <option value="zh-CN" ${languagePref === "zh-CN" ? "selected" : ""}>简体中文</option>
+                <option value="zh-CN" ${languagePref === "zh-CN" ? "selected" : ""}>繁體中文（台灣）</option>
                 <option value="en-US" ${languagePref === "en-US" ? "selected" : ""}>English</option>
               </select>
             </div>
@@ -4895,7 +4895,7 @@ function renderModal(): string {
             }
             ${
               upd?.releaseNotes
-                ? `<div class="release-notes-box" data-no-i18n="1">${esc(pickLocalizedReleaseNotes(upd.releaseNotes, resolveLang(languagePref)))}</div>`
+                ? `<div class="release-notes-box">${esc(pickLocalizedReleaseNotes(upd.releaseNotes, resolveLang(languagePref)))}</div>`
                 : ""
             }
           </div>
