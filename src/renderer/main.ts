@@ -163,6 +163,7 @@ import {
 } from "./group-share-card";
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
 import { applyLocaleDomPass, pickLocalizedReleaseNotes, translateZhForLang, translateZhToKo } from "./i18n-dom";
+import { applyTaiwanDomPass, setTaiwanChineseEnabled } from "./zh-tw";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 
 const api: MuseDesktopApi = createNativeMuseApi();
@@ -391,7 +392,7 @@ function langToggleButtonTitle(): string {
   const cur = resolvedUiLang();
   if (cur === "zh-CN") return "Switch to English";
   if (cur === "en-US") return "한국어로 전환";
-  return "切换为简体中文";
+  return "切換為繁體中文";
 }
 
 function saveSharedCapabilities(): void {
@@ -1028,6 +1029,14 @@ function esc(s: unknown): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+let taiwanChineseOn: boolean | null = null;
+function syncTaiwanChinese(lang: string): void {
+  const on = lang === "zh-CN";
+  if (on === taiwanChineseOn) return;
+  taiwanChineseOn = on;
+  setTaiwanChineseEnabled(on);
 }
 
 function showToast(text: string, isError = false): void {
@@ -5468,7 +5477,7 @@ function renderSyncStage(): string {
                           <button class="btn sm" id="btn-rv-backup-one">${ICO.upload} ${bi("仅备份此号", "Backup This")}</button>
                         </div>
                       </div>
-                      <textarea id="rv-soul-text" class="input rv-textarea" rows="5" data-no-i18n="1" placeholder="${bi("# Soul&#10;- 擅长领域：全栈审计 / 架构设计&#10;- 输出风格：先给结论再给步骤&#10;- 长期偏好：...", "# Soul&#10;- Role &amp; strengths&#10;- Preferred tone &amp; constraints")}">${esc(activeSoulText)}</textarea>
+                      <textarea id="rv-soul-text" class="input rv-textarea" rows="5" placeholder="${bi("# Soul&#10;- 擅长领域：全栈审计 / 架构设计&#10;- 输出风格：先给结论再给步骤&#10;- 长期偏好：...", "# Soul&#10;- Role &amp; strengths&#10;- Preferred tone &amp; constraints")}">${esc(activeSoulText)}</textarea>
                     </div>
                   `
               }
@@ -5968,7 +5977,7 @@ function renderSettingsStage(): string {
               </div>
               <select id="set-language" class="select" style="width:140px">
                 <option value="auto" ${languagePref === "auto" ? "selected" : ""}>${t("settingsLangAuto", languagePref)}</option>
-                <option value="zh-CN" ${languagePref === "zh-CN" ? "selected" : ""}>简体中文</option>
+                <option value="zh-CN" ${languagePref === "zh-CN" ? "selected" : ""}>繁體中文（台灣）</option>
                 <option value="en-US" ${languagePref === "en-US" ? "selected" : ""}>English</option>
                 <option value="ko-KR" ${languagePref === "ko-KR" ? "selected" : ""}>한국어</option>
               </select>
@@ -6380,7 +6389,7 @@ function renderModal(): string {
             }
             ${
               upd?.releaseNotes
-                ? `<div class="release-notes-box" data-no-i18n="1">${renderReleaseNotesMarkdown(pickLocalizedReleaseNotes(upd.releaseNotes, resolveLang(languagePref)))}</div>`
+                ? `<div class="release-notes-box">${renderReleaseNotesMarkdown(pickLocalizedReleaseNotes(upd.releaseNotes, resolveLang(languagePref)))}</div>`
                 : ""
             }
             <div class="toggle-row" style="border-top:1px solid var(--border);padding-top:10px;margin-top:4px">
@@ -7982,6 +7991,8 @@ function render(): void {
       existingFeed.innerHTML = nextFeedHtml;
       if (resolvedLang !== "zh-CN") {
         applyLocaleDomPass(existingFeed, resolvedLang);
+      } else {
+        applyTaiwanDomPass(existingFeed);
       }
       bindGroupFeedEvents();
       if (wasNearBottom) existingFeed.scrollTop = existingFeed.scrollHeight;
@@ -8034,7 +8045,10 @@ function render(): void {
   modalNeedsAnim = false;
   if (resolvedLang !== "zh-CN") {
     applyLocaleDomPass(root, resolvedLang);
+  } else {
+    applyTaiwanDomPass(root);
   }
+  syncTaiwanChinese(resolvedLang);
 
   bindEvents();
   requestAnimationFrame(reportStageLayout);
