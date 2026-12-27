@@ -1,0 +1,52 @@
+# Muse Switcher iOS（iPad／iPhone，台灣繁體中文）
+
+非官方 iOS 移植版，以上游 Android 版（`android/`）的架構改寫成 SwiftUI。iPad 優先，iPhone 也能用，需 iOS／iPadOS 17 以上。
+
+## 功能（第一版）
+
+- 新增、編輯、置頂、刪除帳號；每個帳號一個獨立的網站資料儲存區（WKWebsiteDataStore），Cookie 互不干擾，切換不需重新登入
+- 各帳號的額度與狀態（回覆中、待核准、未登入）
+- 一鍵切換到額度最多的帳號
+- 跨帳號接續對話：擷取目前對話，填入另一個帳號的輸入欄位，確認後再傳送
+- 快捷指令（可自訂）
+- 匯入／匯出 `.musebackup` 加密備份（與電腦版、Android 版互通），WebDAV 同步（僅 https，密碼存在鑰匙圈）
+- 回覆完成、待核准的通知（App 執行中時）
+
+刻意不做：自動核准工具權限、多帳號批次產線、手機中繼主機、MCP 閘道、本機橋接、背景巡檢（iOS 會在背景暫停網頁）。
+
+注入 Muse 網頁的腳本直接沿用 Android 版的 `muse_bridge.js`，只接受 `https://muse.ai`／`*.muse.ai` 主框架傳來的訊息。
+
+## 建置
+
+推送到 `ios` 分支時，GitHub Actions（`.github/workflows/ios-build.yml`）會在 macOS 機器上：
+
+1. 用 XcodeGen 從 `ios/project.yml` 產生 Xcode 專案
+2. 以不簽章方式建置，打包成 `MuseSwitcher-zh-TW-unsigned.ipa`
+3. 把建置結果、錯誤與 IPA 推到 `ios-ci` 分支，並上傳成 Actions 成品（artifact）
+
+自己在 Mac 上建置：
+
+```bash
+brew install xcodegen
+cd ios && xcodegen generate && open MuseSwitcherZhTW.xcodeproj
+```
+
+## 用免費 Apple ID 安裝（Sideloadly）
+
+1. 從 `ios-ci` 分支下載 `MuseSwitcher-zh-TW-unsigned.ipa`：
+   https://github.com/ccwu0918/muse-switcher/raw/ios-ci/MuseSwitcher-zh-TW-unsigned.ipa
+2. 在 Windows 安裝 [Sideloadly](https://sideloadly.io/)，以及 Apple 官網版的 iTunes 與 iCloud（不要用 Microsoft Store 版）。
+3. 用傳輸線把 iPad 接到電腦，在 iPad 上按「信任這部電腦」。
+4. 開啟 Sideloadly：拖入 IPA，選擇裝置，輸入 Apple ID，按 Start。
+5. 第一次安裝後，到 iPad「設定 → 一般 → VPN 與裝置管理」，信任你的 Apple ID 開發者描述檔。
+6. iOS 16 以上需開啟「設定 → 隱私權與安全性 → 開發者模式」，重新開機後確認。
+
+限制：
+
+- 免費 Apple ID 簽的 App **7 天後失效**，需要用 Sideloadly 重新安裝（資料會保留）
+- 同時最多 3 個自行簽署的 App
+- 建議使用專門的 Apple ID
+
+## 風險
+
+多帳號切換與接續對話可能違反 Meta 的服務條款；本 App 與 Meta 無關，請自行評估。
