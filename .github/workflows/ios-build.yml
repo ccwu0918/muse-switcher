@@ -1,0 +1,102 @@
+name: iOS build (zh-TW, unsigned IPA)
+
+on:
+  push:
+    branches:
+      - ios
+    paths:
+      - "ios/**"
+      - "android/app/src/main/assets/muse_bridge.js"
+      - ".github/workflows/ios-build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          brew install xcodegen
+          xcodebuild -version | tee xcode-version.txt
+
+      - name: Sync shared bridge script
+        run: cp android/app/src/main/assets/muse_bridge.js ios/MuseSwitcher/Resources/muse_bridge.js
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build (unsigned)
+        id: build
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project MuseSwitcherZhTW.xcodeproj \
+            -scheme MuseSwitcher \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee ../build.log
+
+      - name: Package IPA
+        if: steps.build.outcome == 'success'
+        run: |
+          mkdir -p Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/MuseSwitcher.app Payload/
+          zip -qry MuseSwitcher-zh-TW-unsigned.ipa Payload
+          shasum -a 256 MuseSwitcher-zh-TW-unsigned.ipa | tee ipa.sha256
+
+      - name: Upload artifact
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MuseSwitcher-zh-TW-unsigned-ipa
+          path: |
+            MuseSwitcher-zh-TW-unsigned.ipa
+            ipa.sha256
+
+      # Publish the result to the `ios-ci` branch so it can be read with plain git
+      # (build log, errors, and the unsigned IPA when the build succeeds).
+      - name: Publish result to ios-ci branch
+        if: always()
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+        run: |
+          set -e
+          OUT="$RUNNER_TEMP/ci"
+          mkdir -p "$OUT"
+          {
+            echo "outcome: ${BUILD_OUTCOME:-skipped}"
+            echo "commit: $GITHUB_SHA"
+            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            cat xcode-version.txt 2>/dev/null || true
+          } > "$OUT/status.txt"
+          if [ -f build.log ]; then
+            grep -E "error:|warning: .*(will be an error|deprecated)|BUILD (SUCCEEDED|FAILED)" build.log | head -300 > "$OUT/errors.txt" || true
+            tail -n 400 build.log > "$OUT/build-tail.log"
+          fi
+          if [ -f MuseSwitcher-zh-TW-unsigned.ipa ]; then
+            cp MuseSwitcher-zh-TW-unsigned.ipa ipa.sha256 "$OUT/"
+          fi
+          cd "$OUT"
+          git init -q
+          git checkout -q -b ios-ci
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "iOS CI: ${BUILD_OUTCOME:-skipped} for ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" ios-ci

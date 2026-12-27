@@ -1,0 +1,365 @@
+import SwiftUI
+import UIKit
+import WebKit
+
+/// One isolated WKWebView per Muse account (port of Android ProfileWebViewPool).
+/// Each account gets its own persistent WKWebsiteDataStore (iOS 17+), so cookies,
+/// localStorage and IndexedDB never mix between accounts.
+@MainActor
+final class WebViewPool: NSObject, ObservableObject {
+    static let museHome = URL(string: "https://muse.ai/")!
+    static let desktopUA =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+
+    weak var store: AppStore?
+
+    @Published var progress: Double = 0
+    @Published var isLoading = false
+    @Published var canGoBack = false
+    @Published var popup: PopupItem?
+
+    private var views: [String: WKWebView] = [:]
+    private var accountIdByView: [ObjectIdentifier: String] = [:]
+    private var lru: [String] = []
+    private var observations: [String: [NSKeyValueObservation]] = [:]
+    private(set) var activeAccountId: String?
+
+    private lazy var bridgeScriptSource: String = {
+        let shim = """
+        (function () {
+          if (!/^(?:.+\\.)?muse\\.ai$/i.test(location.hostname)) return;
+          if (!window.MuseAndroidBridge) {
+            window.MuseAndroidBridge = {
+              postMessage: function (s) {
+                try { window.webkit.messageHandlers.museBridge.postMessage(String(s)); } catch (_) {}
+              }
+            };
+          }
+        })();
+        """
+        let bridge = Bundle.main.url(forResource: "muse_bridge", withExtension: "js")
+            .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        return shim + "\n" + bridge
+    }()
+
+    struct PopupItem: Identifiable {
+        let id = UUID()
+        let webView: WKWebView
+    }
+
+    // MARK: - Data stores
+
+    func dataStore(for account: AccountRecord) -> WKWebsiteDataStore {
+        WKWebsiteDataStore(forIdentifier: account.dataStoreUUID)
+    }
+
+    // MARK: - Views
+
+    func webView(for account: AccountRecord) -> WKWebView {
+        if let wv = views[account.id] {
+            touch(account.id)
+            return wv
+        }
+        let wv = makeWebView(for: account)
+        views[account.id] = wv
+        accountIdByView[ObjectIdentifier(wv)] = account.id
+        touch(account.id)
+        evictExcess()
+        wv.load(URLRequest(url: Self.museHome))
+        return wv
+    }
+
+    func setActive(_ accountId: String?) {
+        activeAccountId = accountId
+        refreshNavState()
+    }
+
+    var activeWebView: WKWebView? { activeAccountId.flatMap { views[$0] } }
+
+    private func touch(_ id: String) {
+        lru.removeAll { $0 == id }
+        lru.append(id)
+    }
+
+    private func evictExcess() {
+        let limit = max(2, store?.state.settings.maxWarmWebViews ?? 4)
+        while lru.count > limit {
+            guard let victim = lru.first(where: { $0 != activeAccountId }) else { break }
+            destroyView(victim)
+        }
+    }
+
+    func destroyView(_ id: String) {
+        lru.removeAll { $0 == id }
+        observations[id] = nil
+        if let wv = views.removeValue(forKey: id) {
+            accountIdByView[ObjectIdentifier(wv)] = nil
+            wv.stopLoading()
+            wv.configuration.userContentController.removeAllScriptMessageHandlers()
+            wv.removeFromSuperview()
+        }
+    }
+
+    func destroyAll() {
+        for id in Array(views.keys) { destroyView(id) }
+    }
+
+    func applyUserAgentToAll() {
+        let desktop = store?.state.settings.desktopUserAgent ?? false
+        for wv in views.values { wv.customUserAgent = desktop ? Self.desktopUA : nil }
+    }
+
+    private func makeWebView(for account: AccountRecord) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = dataStore(for: account)
+        config.allowsInlineMediaPlayback = true
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        config.preferences.javaScriptCanOpenWindowsAutomatically = true
+
+        let ucc = WKUserContentController()
+        ucc.addUserScript(WKUserScript(source: bridgeScriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        ucc.add(WeakScriptHandler(pool: self), contentWorld: .page, name: "museBridge")
+        config.userContentController = ucc
+
+        let wv = WKWebView(frame: .zero, configuration: config)
+        wv.navigationDelegate = self
+        wv.uiDelegate = self
+        wv.allowsBackForwardNavigationGestures = true
+        wv.isInspectable = false
+        if store?.state.settings.desktopUserAgent == true { wv.customUserAgent = Self.desktopUA }
+
+        let id = account.id
+        observations[id] = [
+            wv.observe(\.estimatedProgress, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor in self?.refreshNavState() }
+            },
+            wv.observe(\.isLoading, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor in self?.refreshNavState() }
+            },
+            wv.observe(\.canGoBack, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor in self?.refreshNavState() }
+            },
+        ]
+        return wv
+    }
+
+    private func refreshNavState() {
+        let wv = activeWebView
+        progress = wv?.estimatedProgress ?? 0
+        isLoading = wv?.isLoading ?? false
+        canGoBack = wv?.canGoBack ?? false
+    }
+
+    // MARK: - Navigation helpers
+
+    func reloadActive() { activeWebView?.reload() }
+    func goBackActive() { activeWebView?.goBack() }
+    func goHomeActive() { activeWebView?.load(URLRequest(url: Self.museHome)) }
+
+    // MARK: - JS bridge
+
+    fileprivate func handleBridgeMessage(_ message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame else { return }
+        let origin = message.frameInfo.securityOrigin
+        let host = origin.host.lowercased()
+        guard origin.protocol == "https", host == "muse.ai" || host.hasSuffix(".muse.ai") else { return }
+        guard let wv = message.webView, let accountId = accountIdByView[ObjectIdentifier(wv)] else { return }
+        guard let raw = message.body as? String, raw.count <= 700_000,
+              let data = raw.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let type = obj["type"] as? String else { return }
+        switch type {
+        case "status":
+            let auth = Self.normalizeAuth(obj["authState"] as? String ?? "")
+            let bot = Self.normalizeBot(obj["botState"] as? String ?? "")
+            store?.updateStatus(accountId: accountId, authState: auth, botState: bot)
+        case "quota":
+            guard let q = obj["quotaJson"] as? String, q.count <= 4096,
+                  let qd = q.data(using: .utf8),
+                  let quota = try? JSONDecoder().decode(QuotaInfo.self, from: qd) else { return }
+            store?.updateQuota(accountId: accountId, quota: quota)
+        default:
+            // Auto-approve and blob downloads are intentionally not supported on iOS.
+            break
+        }
+    }
+
+    static func normalizeAuth(_ s: String) -> String {
+        switch s {
+        case "authenticated", "ok": return "authenticated"
+        case "logged_out": return "logged_out"
+        default: return "unknown"
+        }
+    }
+
+    static func normalizeBot(_ s: String) -> String {
+        ["working", "needs_auth", "idle"].contains(s) ? s : "idle"
+    }
+
+    private static func isMuse(_ url: URL?) -> Bool {
+        guard let url, url.scheme == "https", let host = url.host?.lowercased() else { return false }
+        return host == "muse.ai" || host.hasSuffix(".muse.ai")
+    }
+
+    // MARK: - Transcript / composer
+
+    func extractActiveTranscript() async -> String {
+        guard let wv = activeWebView, Self.isMuse(wv.url) else { return "" }
+        let js = "(function(){ try { return typeof window.__museExtractTranscript === 'function' ? String(window.__museExtractTranscript() || '') : ''; } catch(_) { return ''; } })()"
+        let result = try? await wv.evaluateJavaScript(js)
+        return (result as? String) ?? ""
+    }
+
+    /// Fills the composer of `account` with `text` (does not send). Retries while the page loads.
+    func injectText(into account: AccountRecord, text: String) async -> Bool {
+        let wv = webView(for: account)
+        guard let argData = try? JSONSerialization.data(withJSONObject: [text]),
+              var arg = String(data: argData, encoding: .utf8) else { return false }
+        arg = String(arg.dropFirst().dropLast()) // JSON string literal without the array brackets
+        let js = "(function(){ try { return typeof window.__museFillComposer === 'function' ? !!window.__museFillComposer(\(arg)) : false; } catch(_) { return false; } })()"
+        for _ in 0..<20 {
+            if Self.isMuse(wv.url), !wv.isLoading {
+                if let ok = try? await wv.evaluateJavaScript(js) as? Bool, ok { return true }
+            }
+            try? await Task.sleep(nanoseconds: 700_000_000)
+        }
+        return false
+    }
+
+    // MARK: - Cookies / session
+
+    func importCookies(_ cookies: [CookieSpec], into account: AccountRecord) async -> Int {
+        let store = dataStore(for: account).httpCookieStore
+        var count = 0
+        for c in cookies {
+            var props: [HTTPCookiePropertyKey: Any] = [
+                .name: c.name,
+                .value: c.value,
+                .domain: c.domain.isEmpty ? ".muse.ai" : c.domain,
+                .path: c.path.isEmpty ? "/" : c.path,
+            ]
+            if c.secure { props[.secure] = "TRUE" }
+            if let exp = c.expirationDate, exp > 0 { props[.expires] = Date(timeIntervalSince1970: exp) }
+            if let ss = c.sameSite?.lowercased() {
+                switch ss {
+                case "lax": props[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteLax.rawValue
+                case "strict": props[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteStrict.rawValue
+                default: break
+                }
+            }
+            if c.httpOnly { props[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
+            guard let cookie = HTTPCookie(properties: props) else { continue }
+            await store.setCookie(cookie)
+            count += 1
+        }
+        return count
+    }
+
+    func exportCookies(from account: AccountRecord) async -> [CookieSpec] {
+        let cookies = await dataStore(for: account).httpCookieStore.allCookies()
+        return cookies.filter { c in
+            let d = c.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            return d == "muse.ai" || d.hasSuffix(".muse.ai")
+        }.map { c in
+            var sameSite: String?
+            if let p = c.sameSitePolicy {
+                sameSite = p == .sameSiteStrict ? "strict" : "lax"
+            }
+            return CookieSpec(name: c.name, value: c.value, domain: c.domain, path: c.path,
+                              secure: c.isSecure, httpOnly: c.isHTTPOnly, sameSite: sameSite,
+                              expirationDate: c.expiresDate?.timeIntervalSince1970)
+        }
+    }
+
+    /// Signs the account out on this device by wiping its website data.
+    func clearSession(for account: AccountRecord) async {
+        destroyView(account.id)
+        let ds = dataStore(for: account)
+        await ds.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+    }
+
+    /// Deletes the account's data store entirely.
+    func deleteDataStore(for account: AccountRecord) async {
+        destroyView(account.id)
+        try? await WKWebsiteDataStore.remove(forIdentifier: account.dataStoreUUID)
+    }
+}
+
+// MARK: - Delegates
+
+extension WebViewPool: WKNavigationDelegate, WKUIDelegate {
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard let url = navigationAction.request.url, let scheme = url.scheme?.lowercased() else { return .cancel }
+        if ["http", "https", "about", "blob", "data"].contains(scheme) { return .allow }
+        // Only user-tapped mailto: links leave the app; other custom schemes are blocked.
+        if scheme == "mailto", navigationAction.navigationType == .linkActivated {
+            await UIApplication.shared.open(url)
+        }
+        return .cancel
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if webView === activeWebView { refreshNavState() }
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        // OAuth / Google Drive popups and target=_blank links open in a sheet that shares
+        // the same account data store (WebKit requires using the given configuration).
+        let pop = WKWebView(frame: .zero, configuration: configuration)
+        pop.navigationDelegate = self
+        pop.uiDelegate = self
+        pop.customUserAgent = webView.customUserAgent
+        popup = PopupItem(webView: pop)
+        return pop
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        if popup?.webView === webView { popup = nil }
+    }
+}
+
+/// Breaks the WKUserContentController → handler retain cycle.
+@MainActor
+final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
+    weak var pool: WebViewPool?
+
+    init(pool: WebViewPool) {
+        self.pool = pool
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        pool?.handleBridgeMessage(message)
+    }
+}
+
+/// Hosts an existing WKWebView inside SwiftUI.
+struct WebViewContainer: UIViewRepresentable {
+    let webView: WKWebView
+
+    func makeUIView(context: Context) -> UIView {
+        let host = UIView()
+        host.backgroundColor = .systemBackground
+        attach(to: host)
+        return host
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        if webView.superview !== uiView {
+            uiView.subviews.forEach { $0.removeFromSuperview() }
+            attach(to: uiView)
+        }
+    }
+
+    private func attach(to host: UIView) {
+        webView.removeFromSuperview()
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            webView.topAnchor.constraint(equalTo: host.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+        ])
+    }
+}

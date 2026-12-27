@@ -1,0 +1,39 @@
+name: MuseSwitcherZhTW
+options:
+  bundleIdPrefix: io.github.ccwu0918
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.9.9"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_LANGUAGE: zh-Hant
+targets:
+  MuseSwitcher:
+    type: application
+    platform: iOS
+    scheme: {}
+    sources:
+      - path: MuseSwitcher/Sources
+      - path: MuseSwitcher/Resources
+    settings:
+      base:
+        PRODUCT_NAME: MuseSwitcher
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.ccwu0918.museswitcher.zhtw
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Muse Switcher
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_NSCameraUsageDescription: "讓 Muse 網頁上傳照片時可以使用相機。"
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "讓 Muse 網頁使用語音輸入時可以存取麥克風。"
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "讓 Muse 網頁上傳圖片時可以選擇照片。"
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+        INFOPLIST_KEY_CFBundleDevelopmentRegion: zh-Hant
+        CODE_SIGN_STYLE: Automatic

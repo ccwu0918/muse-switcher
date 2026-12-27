@@ -1,0 +1,312 @@
+import Foundation
+
+// Data models. Field names mirror the Android/desktop JSON (camelCase) so that
+// `.musebackup` files move between desktop, Android and iOS unchanged.
+
+extension KeyedDecodingContainer {
+    /// Lenient decode: missing key or wrong type falls back to `fallback`.
+    func value<T: Decodable>(_ key: Key, _ fallback: T) -> T {
+        if let v = try? decodeIfPresent(T.self, forKey: key) { return v }
+        return fallback
+    }
+}
+
+struct QuotaInfo: Codable, Equatable, Hashable {
+    var usedPercent: Int?
+    var remainingPercent: Int?
+    var resetText: String?
+    var planName: String?
+    var extraRemainingPercent: Int?
+    var updatedAtMs: Int64 = 0
+
+    enum CodingKeys: String, CodingKey {
+        case usedPercent, remainingPercent, resetText, planName, extraRemainingPercent, updatedAtMs
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        usedPercent = c.value(.usedPercent, nil as Int?)
+        remainingPercent = c.value(.remainingPercent, nil as Int?)
+        resetText = c.value(.resetText, nil as String?)
+        planName = c.value(.planName, nil as String?)
+        extraRemainingPercent = c.value(.extraRemainingPercent, nil as Int?)
+        updatedAtMs = c.value(.updatedAtMs, Int64(0))
+    }
+}
+
+func nowMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+struct AccountRecord: Codable, Identifiable, Equatable, Hashable {
+    var id: String
+    var alias: String
+    var email: String?
+    var note: String = ""
+    var tags: [String] = []
+    var pinned: Bool = false
+    var avatarColor: String = "#0064E0"
+    var createdAtMs: Int64 = nowMs()
+    /// "authenticated" | "logged_out" | "unknown"
+    var authState: String = "unknown"
+    /// "idle" | "working" | "needs_auth"
+    var botState: String = "idle"
+    var quota: QuotaInfo?
+    /// UUID string of this account's isolated WKWebsiteDataStore (iOS only).
+    var dataStoreId: String = UUID().uuidString
+
+    enum CodingKeys: String, CodingKey {
+        case id, alias, email, note, tags, pinned, avatarColor, createdAtMs, authState, botState, quota, dataStoreId
+    }
+
+    init(id: String = UUID().uuidString, alias: String, email: String? = nil, note: String = "",
+         tags: [String] = [], pinned: Bool = false, avatarColor: String = "#0064E0") {
+        self.id = id
+        self.alias = alias
+        self.email = email
+        self.note = note
+        self.tags = tags
+        self.pinned = pinned
+        self.avatarColor = avatarColor
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        alias = c.value(.alias, "Muse")
+        email = c.value(.email, nil as String?)
+        note = c.value(.note, "")
+        tags = c.value(.tags, [String]())
+        pinned = c.value(.pinned, false)
+        avatarColor = c.value(.avatarColor, "#0064E0")
+        createdAtMs = c.value(.createdAtMs, nowMs())
+        authState = c.value(.authState, "unknown")
+        botState = c.value(.botState, "idle")
+        quota = c.value(.quota, nil as QuotaInfo?)
+        dataStoreId = c.value(.dataStoreId, UUID().uuidString)
+        if UUID(uuidString: dataStoreId) == nil { dataStoreId = UUID().uuidString }
+    }
+
+    var dataStoreUUID: UUID { UUID(uuidString: dataStoreId) ?? UUID() }
+
+    var remainingPercent: Int? { AccountRouting.remainingQuotaPercent(self) }
+}
+
+struct QuickPrompt: Codable, Identifiable, Equatable, Hashable {
+    var id: String
+    var label: String
+    var content: String
+
+    enum CodingKeys: String, CodingKey { case id, label, content, text }
+
+    init(id: String = UUID().uuidString, label: String, content: String) {
+        self.id = id
+        self.label = label
+        self.content = content
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.value(.id, UUID().uuidString)
+        label = c.value(.label, "")
+        let content = c.value(.content, "")
+        self.content = content.isEmpty ? c.value(.text, "") : content
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(label, forKey: .label)
+        try c.encode(content, forKey: .content)
+    }
+
+    static let defaults: [QuickPrompt] = [
+        QuickPrompt(id: "qp-summary", label: "總結重點", content: "請把以上內容整理成 3～5 條核心結論，以及下一步的行動項目。"),
+        QuickPrompt(id: "qp-polish", label: "潤飾文字", content: "請幫我把下面這段文字改寫得更清楚、自然、簡潔："),
+        QuickPrompt(id: "qp-translate", label: "中英互譯", content: "請將以下內容自然、道地地翻譯成英文（若原文是英文，則翻譯成台灣用語的繁體中文）："),
+        QuickPrompt(id: "qp-review", label: "程式碼審查", content: "請以資深工程師的角度審查以下方案或程式碼，只列出高優先順序的風險與最小幅度的修改建議："),
+    ]
+}
+
+struct CookieSpec: Codable, Equatable {
+    var name: String
+    var value: String
+    var domain: String = ".muse.ai"
+    var path: String = "/"
+    var secure: Bool = true
+    var httpOnly: Bool = false
+    var sameSite: String?
+    var expirationDate: Double?
+
+    enum CodingKeys: String, CodingKey { case name, value, domain, path, secure, httpOnly, sameSite, expirationDate }
+
+    init(name: String, value: String, domain: String, path: String, secure: Bool, httpOnly: Bool,
+         sameSite: String?, expirationDate: Double?) {
+        self.name = name
+        self.value = value
+        self.domain = domain
+        self.path = path
+        self.secure = secure
+        self.httpOnly = httpOnly
+        self.sameSite = sameSite
+        self.expirationDate = expirationDate
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        value = c.value(.value, "")
+        domain = c.value(.domain, ".muse.ai")
+        path = c.value(.path, "/")
+        secure = c.value(.secure, true)
+        httpOnly = c.value(.httpOnly, false)
+        sameSite = c.value(.sameSite, nil as String?)
+        expirationDate = c.value(.expirationDate, nil as Double?)
+    }
+}
+
+struct BackupSummary: Codable {
+    var accountCount: Int = 0
+    var cookieAccountCount: Int = 0
+    var groupCount: Int = 0
+    var skillCount: Int = 0
+    var pluginCount: Int = 0
+}
+
+struct BackupEnvelope: Codable {
+    var format: String = BackupCrypto.backupFormat
+    var version: Int = 1
+    var kdf: String = "pbkdf2-sha256"
+    var iterations: Int = BackupCrypto.pbkdf2Iterations
+    var cipher: String = "AES-256-GCM"
+    var salt: String
+    var iv: String
+    var tag: String
+    var ciphertext: String
+    var exportedAtMs: Int64 = nowMs()
+    var summary: BackupSummary = BackupSummary()
+}
+
+struct BackupAccountDto: Codable {
+    var id: String
+    var alias: String
+    var email: String?
+    var note: String = ""
+    var tags: [String] = []
+    var pinned: Bool = false
+    var createdAtMs: Int64 = nowMs()
+    var authState: String = "unknown"
+
+    enum CodingKeys: String, CodingKey { case id, alias, email, note, tags, pinned, createdAtMs, authState }
+
+    init(id: String, alias: String, email: String?, note: String, tags: [String], pinned: Bool,
+         createdAtMs: Int64, authState: String) {
+        self.id = id
+        self.alias = alias
+        self.email = email
+        self.note = note
+        self.tags = tags
+        self.pinned = pinned
+        self.createdAtMs = createdAtMs
+        self.authState = authState
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        alias = c.value(.alias, "Muse")
+        email = c.value(.email, nil as String?)
+        note = c.value(.note, "")
+        tags = c.value(.tags, [String]())
+        pinned = c.value(.pinned, false)
+        createdAtMs = c.value(.createdAtMs, nowMs())
+        authState = c.value(.authState, "unknown")
+    }
+}
+
+/// Only the parts iOS uses. Desktop-only collections in the JSON are ignored on
+/// import; on export they are written as empty arrays so desktop can read the file.
+struct BackupPayload: Codable {
+    var version: Int = 1
+    var exportedAtMs: Int64 = nowMs()
+    var accounts: [BackupAccountDto] = []
+    var accountCookies: [String: [CookieSpec]] = [:]
+    var quickPrompts: [QuickPrompt] = []
+
+    enum CodingKeys: String, CodingKey {
+        case version, exportedAtMs, accounts, accountCookies, quickPrompts
+        case groupChats, externalAgents, museCodeProviders, skills, plugins, siteAdapterOverrides
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = c.value(.version, 1)
+        exportedAtMs = c.value(.exportedAtMs, nowMs())
+        accounts = c.value(.accounts, [BackupAccountDto]())
+        accountCookies = c.value(.accountCookies, [String: [CookieSpec]]())
+        quickPrompts = c.value(.quickPrompts, [QuickPrompt]())
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(version, forKey: .version)
+        try c.encode(exportedAtMs, forKey: .exportedAtMs)
+        try c.encode(accounts, forKey: .accounts)
+        try c.encode(accountCookies, forKey: .accountCookies)
+        try c.encode(quickPrompts, forKey: .quickPrompts)
+        let empty: [String] = []
+        try c.encode(empty, forKey: .groupChats)
+        try c.encode(empty, forKey: .externalAgents)
+        try c.encode(empty, forKey: .museCodeProviders)
+        try c.encode(empty, forKey: .skills)
+        try c.encode(empty, forKey: .plugins)
+        try c.encode(empty, forKey: .siteAdapterOverrides)
+    }
+}
+
+struct WebDavConfig: Codable, Equatable {
+    var url: String = ""
+    var username: String = ""
+    var filename: String = "muse-switcher-sync.musebackup"
+    // The password lives in the Keychain, never in this file.
+}
+
+struct AppSettings: Codable, Equatable {
+    var maxWarmWebViews: Int = 4
+    var desktopUserAgent: Bool = false
+    var notificationsEnabled: Bool = true
+    var quickPrompts: [QuickPrompt] = QuickPrompt.defaults
+    var webDav: WebDavConfig = WebDavConfig()
+
+    enum CodingKeys: String, CodingKey { case maxWarmWebViews, desktopUserAgent, notificationsEnabled, quickPrompts, webDav }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        maxWarmWebViews = c.value(.maxWarmWebViews, 4)
+        desktopUserAgent = c.value(.desktopUserAgent, false)
+        notificationsEnabled = c.value(.notificationsEnabled, true)
+        quickPrompts = c.value(.quickPrompts, QuickPrompt.defaults)
+        webDav = c.value(.webDav, WebDavConfig())
+    }
+}
+
+struct PersistedState: Codable {
+    var activeAccountId: String?
+    var accounts: [AccountRecord] = []
+    var settings: AppSettings = AppSettings()
+
+    enum CodingKeys: String, CodingKey { case activeAccountId, accounts, settings }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        activeAccountId = c.value(.activeAccountId, nil as String?)
+        accounts = c.value(.accounts, [AccountRecord]())
+        settings = c.value(.settings, AppSettings())
+    }
+}
