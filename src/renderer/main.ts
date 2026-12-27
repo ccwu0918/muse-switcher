@@ -6082,7 +6082,7 @@ function renderModal(): string {
       relayUrl: "",
       roomId: "",
       e2eeKey: "",
-      mobileBaseUrl: "https://museswitcher.org/mobile/",
+      mobileBaseUrl: "https://ccwu0918.github.io/muse-switcher/mobile/",
     };
     const st = snapshot.relayState;
     const lanUrls = st?.lanUrls || [];

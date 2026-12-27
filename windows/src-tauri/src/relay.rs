@@ -57,10 +57,16 @@ fn build_remote_pair_url(cfg: &RelayConfig) -> Option<String> {
   if raw.is_empty() {
     return None;
   }
-  let base = if cfg.mobile_base_url.trim().is_empty() {
-    "https://museswitcher.org/mobile/"
+  // zh-TW build: the official page (and the old default saved in existing settings)
+  // is replaced by the Taiwan Traditional Chinese copy on the fork's GitHub Pages.
+  let configured = cfg.mobile_base_url.trim();
+  let base = if configured.is_empty()
+    || configured.contains("museswitcher.org/mobile")
+    || configured.contains("lucaisgrowing.github.io")
+  {
+    "https://ccwu0918.github.io/muse-switcher/mobile/"
   } else {
-    cfg.mobile_base_url.trim()
+    configured
   };
   let norm_base = if base.ends_with('/') {
     base.to_string()
@@ -480,6 +486,7 @@ fn allowed_cors_origin(origin: &str) -> Option<String> {
   if host == "museswitcher.org"
     || host == "www.museswitcher.org"
     || host == "lucaisgrowing.github.io"
+    || host == "ccwu0918.github.io"
     || host == "localhost"
     || host == "127.0.0.1"
   {

@@ -105,7 +105,7 @@ export function buildPairingShareUrl(cfg: ConnectionConfig): string {
   const base =
     typeof window !== "undefined"
       ? `${window.location.origin}${window.location.pathname}`
-      : "https://museswitcher.org/mobile/";
+      : "https://ccwu0918.github.io/muse-switcher/mobile/";
   return `${base}${buildPairingHash(cfg)}`;
 }
 
