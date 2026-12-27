@@ -113,7 +113,7 @@ struct AccountRow: View {
                     if account.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.orange) }
                     Text(account.alias).font(.body.weight(.semibold)).lineLimit(1)
                 }
-                if let email = account.email, !email.isEmpty {
+                if let email = account.email, !email.isEmpty, email != account.alias {
                     Text(email).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 HStack(spacing: 6) {
@@ -156,9 +156,14 @@ struct AccountRow: View {
         } else if account.botState == "working" {
             Text("回覆中…").font(.caption2).foregroundStyle(.blue)
         } else if let rem = account.remainingPercent {
-            Text("剩餘 \(rem)%")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(rem <= 10 ? .red : (rem <= 30 ? .orange : .green))
+            HStack(spacing: 4) {
+                Text("剩餘 \(rem)%")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(rem <= 10 ? .red : (rem <= 30 ? .orange : .green))
+                if let plan = account.quota?.planName, !plan.isEmpty {
+                    Text(plan).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
         } else {
             Text("額度未知").font(.caption2).foregroundStyle(.secondary)
         }

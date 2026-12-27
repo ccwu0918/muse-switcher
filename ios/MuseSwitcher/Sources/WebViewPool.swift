@@ -19,6 +19,11 @@ final class WebViewPool: NSObject, ObservableObject {
     @Published var popup: PopupItem?
 
     private var views: [String: WKWebView] = [:]
+    /// One data-store object per account, reused for the web view and for cookie import,
+    /// so cookies are written into the same WebKit session the page will use.
+    private var dataStores: [String: WKWebsiteDataStore] = [:]
+    private var lastQuotaProbe: [String: Date] = [:]
+    private var quotaTimer: Timer?
     private var accountIdByView: [ObjectIdentifier: String] = [:]
     private var lru: [String] = []
     private var observations: [String: [NSKeyValueObservation]] = [:]
@@ -37,9 +42,11 @@ final class WebViewPool: NSObject, ObservableObject {
           }
         })();
         """
-        let bridge = Bundle.main.url(forResource: "muse_bridge", withExtension: "js")
-            .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
-        return shim + "\n" + bridge
+        func resource(_ name: String) -> String {
+            Bundle.main.url(forResource: name, withExtension: "js")
+                .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        }
+        return shim + "\n" + resource("muse_bridge") + "\n" + resource("ios_quota_probe")
     }()
 
     struct PopupItem: Identifiable {
@@ -50,14 +57,22 @@ final class WebViewPool: NSObject, ObservableObject {
     // MARK: - Data stores
 
     func dataStore(for account: AccountRecord) -> WKWebsiteDataStore {
-        WKWebsiteDataStore(forIdentifier: account.dataStoreUUID)
+        if let ds = dataStores[account.id] { return ds }
+        let ds = WKWebsiteDataStore(forIdentifier: account.dataStoreUUID)
+        dataStores[account.id] = ds
+        return ds
     }
 
     // MARK: - Views
 
     func webView(for account: AccountRecord) -> WKWebView {
+        webView(for: account, load: true)
+    }
+
+    func webView(for account: AccountRecord, load: Bool) -> WKWebView {
         if let wv = views[account.id] {
             touch(account.id)
+            if load, wv.url == nil, !wv.isLoading { wv.load(URLRequest(url: Self.museHome)) }
             return wv
         }
         let wv = makeWebView(for: account)
@@ -65,8 +80,33 @@ final class WebViewPool: NSObject, ObservableObject {
         accountIdByView[ObjectIdentifier(wv)] = account.id
         touch(account.id)
         evictExcess()
-        wv.load(URLRequest(url: Self.museHome))
+        if load { wv.load(URLRequest(url: Self.museHome)) }
+        startQuotaTimer()
         return wv
+    }
+
+    // MARK: - Quota probe
+
+    /// Asks the page to fetch its own subscription usage (see ios_quota_probe.js).
+    func probeQuota(accountId: String, force: Bool = false) {
+        guard let wv = views[accountId], Self.isMuse(wv.url), !wv.isLoading else { return }
+        if !force, let last = lastQuotaProbe[accountId], Date().timeIntervalSince(last) < 120 { return }
+        lastQuotaProbe[accountId] = Date()
+        wv.evaluateJavaScript("(function(){ try { if (typeof window.__museIosProbeQuota === 'function') window.__museIosProbeQuota(); } catch(_) {} return true; })()")
+    }
+
+    func probeAllQuotas(force: Bool = false) {
+        for id in views.keys { probeQuota(accountId: id, force: force) }
+    }
+
+    private func startQuotaTimer() {
+        guard quotaTimer == nil else { return }
+        quotaTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.store?.appIsActive ?? true else { return }
+                self.probeAllQuotas(force: true)
+            }
+        }
     }
 
     func setActive(_ accountId: String?) {
@@ -173,6 +213,7 @@ final class WebViewPool: NSObject, ObservableObject {
             let auth = Self.normalizeAuth(obj["authState"] as? String ?? "")
             let bot = Self.normalizeBot(obj["botState"] as? String ?? "")
             store?.updateStatus(accountId: accountId, authState: auth, botState: bot)
+            if auth == "authenticated" { probeQuota(accountId: accountId) }
         case "quota":
             guard let q = obj["quotaJson"] as? String, q.count <= 4096,
                   let qd = q.data(using: .utf8),
@@ -228,18 +269,38 @@ final class WebViewPool: NSObject, ObservableObject {
 
     // MARK: - Cookies / session
 
-    func importCookies(_ cookies: [CookieSpec], into account: AccountRecord) async -> Int {
-        let store = dataStore(for: account).httpCookieStore
-        var count = 0
+    struct CookieImportResult {
+        var written = 0
+        var readBack = 0
+    }
+
+    /// Writes cookies through a web view's own data store (WebKit only syncs cookies
+    /// reliably into a session that a WKWebView is using), then reads them back.
+    /// Session cookies (no expiry) are given a 30-day expiry, otherwise iOS drops them
+    /// as soon as the web view is released and the account would need to sign in again.
+    func importCookies(_ cookies: [CookieSpec], into account: AccountRecord) async -> CookieImportResult {
+        destroyView(account.id)
+        let wv = webView(for: account, load: false)
+        let cookieStore = wv.configuration.websiteDataStore.httpCookieStore
+        var result = CookieImportResult()
+        var names = Set<String>()
+        let fallbackExpiry = Date().addingTimeInterval(30 * 24 * 3600)
         for c in cookies {
+            let rawDomain = c.domain.trimmingCharacters(in: .whitespaces)
             var props: [HTTPCookiePropertyKey: Any] = [
                 .name: c.name,
                 .value: c.value,
-                .domain: c.domain.isEmpty ? ".muse.ai" : c.domain,
+                .domain: rawDomain.isEmpty ? ".muse.ai" : rawDomain,
                 .path: c.path.isEmpty ? "/" : c.path,
             ]
-            if c.secure { props[.secure] = "TRUE" }
-            if let exp = c.expirationDate, exp > 0 { props[.expires] = Date(timeIntervalSince1970: exp) }
+            if c.secure || c.name.hasPrefix("__Secure-") || c.name.hasPrefix("__Host-") { props[.secure] = "TRUE" }
+            if let exp = c.expirationDate, exp > Date().timeIntervalSince1970 {
+                props[.expires] = Date(timeIntervalSince1970: exp)
+            } else if c.expirationDate == nil || c.expirationDate == 0 {
+                props[.expires] = fallbackExpiry
+            } else {
+                continue // already expired on the desktop
+            }
             if let ss = c.sameSite?.lowercased() {
                 switch ss {
                 case "lax": props[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteLax.rawValue
@@ -249,10 +310,18 @@ final class WebViewPool: NSObject, ObservableObject {
             }
             if c.httpOnly { props[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
             guard let cookie = HTTPCookie(properties: props) else { continue }
-            await store.setCookie(cookie)
-            count += 1
+            await cookieStore.setCookie(cookie)
+            names.insert(c.name)
+            result.written += 1
         }
-        return count
+        let stored = await cookieStore.allCookies()
+        result.readBack = stored.filter { names.contains($0.name) }.count
+        if account.id == activeAccountId {
+            wv.load(URLRequest(url: Self.museHome))
+        } else {
+            destroyView(account.id)
+        }
+        return result
     }
 
     func exportCookies(from account: AccountRecord) async -> [CookieSpec] {
@@ -274,6 +343,7 @@ final class WebViewPool: NSObject, ObservableObject {
     /// Signs the account out on this device by wiping its website data.
     func clearSession(for account: AccountRecord) async {
         destroyView(account.id)
+        lastQuotaProbe[account.id] = nil
         let ds = dataStore(for: account)
         await ds.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
     }
@@ -281,6 +351,7 @@ final class WebViewPool: NSObject, ObservableObject {
     /// Deletes the account's data store entirely.
     func deleteDataStore(for account: AccountRecord) async {
         destroyView(account.id)
+        dataStores[account.id] = nil
         try? await WKWebsiteDataStore.remove(forIdentifier: account.dataStoreUUID)
     }
 }
@@ -300,6 +371,11 @@ extension WebViewPool: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if webView === activeWebView { refreshNavState() }
+        guard let id = accountIdByView[ObjectIdentifier(webView)] else { return }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            self.probeQuota(accountId: id, force: true)
+        }
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,

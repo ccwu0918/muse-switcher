@@ -215,7 +215,7 @@ struct SettingsView: View {
             defer { store.busy = false }
             do {
                 let r = try await store.importBackup(data, passphrase: pass)
-                store.show("匯入完成：新增 \(r.added) 個、更新 \(r.updated) 個帳號，寫入 \(r.cookies) 筆 Cookie")
+                store.show("匯入完成：新增 \(r.added) 個、更新 \(r.updated) 個帳號，寫入並確認 \(r.cookies) 筆登入 Cookie")
             } catch {
                 store.show(error.localizedDescription)
             }

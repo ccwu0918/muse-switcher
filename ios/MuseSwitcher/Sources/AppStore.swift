@@ -11,7 +11,13 @@ final class AppStore: ObservableObject {
     @Published var busy = false
 
     let pool = WebViewPool()
-    var appIsActive = true
+    var appIsActive = true {
+        didSet {
+            if appIsActive && !oldValue, let id = state.activeAccountId {
+                pool.probeQuota(accountId: id, force: true)
+            }
+        }
+    }
 
     private let fileURL: URL = {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -279,8 +285,11 @@ final class AppStore: ObservableObject {
                 added += 1
             }
             if let cookies = payload.accountCookies[dto.id], !cookies.isEmpty, let acc = account(dto.id) {
-                pool.destroyView(acc.id)
-                cookieCount += await pool.importCookies(cookies, into: acc)
+                let r = await pool.importCookies(cookies, into: acc)
+                cookieCount += r.readBack
+                if r.readBack > 0, let i = state.accounts.firstIndex(where: { $0.id == dto.id }) {
+                    state.accounts[i].authState = "unknown"
+                }
             }
         }
         if !payload.quickPrompts.isEmpty {
