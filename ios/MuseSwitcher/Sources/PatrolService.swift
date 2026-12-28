@@ -7,7 +7,7 @@ import Foundation
 /// whether) to run the short refresh task, so that part is best-effort.
 @MainActor
 final class PatrolService: ObservableObject {
-    static let taskIdentifier = "io.github.ccwu0918.museswitcher.zhtw.patrol"
+    nonisolated static let taskIdentifier = "io.github.ccwu0918.museswitcher.zhtw.patrol"
     /// Set when the store is created, so the background task handler can reach it.
     static weak var current: PatrolService?
 
