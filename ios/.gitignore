@@ -2,3 +2,4 @@
 build/
 DerivedData/
 MuseSwitcher/Info.plist
+scripts/__pycache__/
