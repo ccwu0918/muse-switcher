@@ -28,6 +28,8 @@ final class WebViewPool: NSObject, ObservableObject {
     private var lru: [String] = []
     private var observations: [String: [NSKeyValueObservation]] = [:]
     private(set) var activeAccountId: String?
+    /// Accounts whose web view must not be evicted (batch jobs, patrol).
+    private var keepAlive: [String: Int] = [:]
 
     private lazy var bridgeScriptSource: String = {
         let shim = """
@@ -46,8 +48,36 @@ final class WebViewPool: NSObject, ObservableObject {
             Bundle.main.url(forResource: name, withExtension: "js")
                 .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
         }
-        return shim + "\n" + resource("muse_bridge") + "\n" + resource("ios_quota_probe")
+        return shim + "\n" + resource("muse_bridge") + "\n" + resource("ios_quota_probe") + "\n" + resource("ios_batch")
     }()
+
+    /// Sets the auto-approve switches read by muse_bridge.js. Runs before the bridge.
+    private func autoApproveScriptSource() -> String {
+        let s = store?.state.settings ?? AppSettings()
+        return """
+        (function () {
+          if (!/^(?:.+\\.)?muse\\.ai$/i.test(location.hostname)) return;
+          window.__museAutoApproveEnabled = \(s.autoApproveEnabled ? "true" : "false");
+          window.__museAutoApprovePreferAlways = \(s.autoApprovePreferAlways ? "true" : "false");
+          window.__museAutoApproveAllTools = \(s.autoApproveAllTools ? "true" : "false");
+        })();
+        """
+    }
+
+    private func installUserScripts(_ ucc: WKUserContentController) {
+        ucc.removeAllUserScripts()
+        ucc.addUserScript(WKUserScript(source: autoApproveScriptSource(), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        ucc.addUserScript(WKUserScript(source: bridgeScriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+    }
+
+    /// Applies changed auto-approve settings to open pages now and to later page loads.
+    func applyAutoApproveToAll() {
+        let js = autoApproveScriptSource()
+        for wv in views.values {
+            installUserScripts(wv.configuration.userContentController)
+            if Self.isMuse(wv.url) { wv.evaluateJavaScript(js) }
+        }
+    }
 
     struct PopupItem: Identifiable {
         let id = UUID()
@@ -124,7 +154,7 @@ final class WebViewPool: NSObject, ObservableObject {
     private func evictExcess() {
         let limit = max(2, store?.state.settings.maxWarmWebViews ?? 4)
         while lru.count > limit {
-            guard let victim = lru.first(where: { $0 != activeAccountId }) else { break }
+            guard let victim = lru.first(where: { $0 != activeAccountId && keepAlive[$0] == nil }) else { break }
             destroyView(victim)
         }
     }
@@ -157,7 +187,7 @@ final class WebViewPool: NSObject, ObservableObject {
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
 
         let ucc = WKUserContentController()
-        ucc.addUserScript(WKUserScript(source: bridgeScriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        installUserScripts(ucc)
         ucc.add(WeakScriptHandler(pool: self), contentWorld: .page, name: "museBridge")
         config.userContentController = ucc
 
@@ -214,13 +244,16 @@ final class WebViewPool: NSObject, ObservableObject {
             let bot = Self.normalizeBot(obj["botState"] as? String ?? "")
             store?.updateStatus(accountId: accountId, authState: auth, botState: bot)
             if auth == "authenticated" { probeQuota(accountId: accountId) }
+        case "autoApproved":
+            let label = String((obj["label"] as? String ?? "").prefix(60))
+            store?.recordAutoApprove(accountId: accountId, label: label)
         case "quota":
             guard let q = obj["quotaJson"] as? String, q.count <= 4096,
                   let qd = q.data(using: .utf8),
                   let quota = try? JSONDecoder().decode(QuotaInfo.self, from: qd) else { return }
             store?.updateQuota(accountId: accountId, quota: quota)
         default:
-            // Auto-approve and blob downloads are intentionally not supported on iOS.
+            // Blob downloads are intentionally not supported on iOS.
             break
         }
     }
@@ -237,9 +270,59 @@ final class WebViewPool: NSObject, ObservableObject {
         ["working", "needs_auth", "idle"].contains(s) ? s : "idle"
     }
 
-    private static func isMuse(_ url: URL?) -> Bool {
+    static func isMuse(_ url: URL?) -> Bool {
         guard let url, url.scheme == "https", let host = url.host?.lowercased() else { return false }
         return host == "muse.ai" || host.hasSuffix(".muse.ai")
+    }
+
+    // MARK: - Automation helpers (batch pipeline, patrol)
+
+    func retain(_ accountId: String) { keepAlive[accountId, default: 0] += 1 }
+
+    func release(_ accountId: String) {
+        guard let n = keepAlive[accountId] else { return }
+        if n <= 1 { keepAlive[accountId] = nil } else { keepAlive[accountId] = n - 1 }
+        evictExcess()
+    }
+
+    func hasView(_ accountId: String) -> Bool { views[accountId] != nil }
+
+    func isPageReady(_ accountId: String) -> Bool {
+        guard let wv = views[accountId] else { return false }
+        return Self.isMuse(wv.url) && !wv.isLoading
+    }
+
+    func loadHome(_ account: AccountRecord) {
+        webView(for: account, load: false).load(URLRequest(url: Self.museHome))
+    }
+
+    /// Runs a small expression in the account's page; nil when the page is not ready.
+    func evaluate(_ accountId: String, _ js: String) async -> Any? {
+        guard let wv = views[accountId], Self.isMuse(wv.url) else { return nil }
+        return try? await wv.evaluateJavaScript(js)
+    }
+
+    func call(_ accountId: String, _ fn: String) async -> Any? {
+        await evaluate(accountId, "(function(){ try { return typeof window.\(fn) === 'function' ? window.\(fn)() : null; } catch(_) { return null; } })()")
+    }
+
+    /// Waits until the page has loaded and shows a composer.
+    func waitForComposer(_ accountId: String, timeout: TimeInterval) async -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if isPageReady(accountId), (await call(accountId, "__museIosComposerReady") as? Bool) == true { return true }
+            try? await Task.sleep(nanoseconds: 700_000_000)
+        }
+        return false
+    }
+
+    /// Fills the composer without loading the home page first (the caller prepared the page).
+    func fillComposer(_ accountId: String, text: String) async -> Bool {
+        guard let argData = try? JSONSerialization.data(withJSONObject: [text]),
+              var arg = String(data: argData, encoding: .utf8) else { return false }
+        arg = String(arg.dropFirst().dropLast())
+        let js = "(function(){ try { return typeof window.__museFillComposer === 'function' ? !!window.__museFillComposer(\(arg)) : false; } catch(_) { return false; } })()"
+        return (await evaluate(accountId, js) as? Bool) == true
     }
 
     // MARK: - Transcript / composer

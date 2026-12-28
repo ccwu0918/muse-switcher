@@ -7,6 +7,7 @@ on:
     paths:
       - "ios/**"
       - "android/app/src/main/assets/muse_bridge.js"
+      - "src/renderer/zh-tw-data.ts"
       - ".github/workflows/ios-build.yml"
   workflow_dispatch:
 
@@ -30,8 +31,10 @@ jobs:
           brew install xcodegen
           xcodebuild -version | tee xcode-version.txt
 
-      - name: Sync shared bridge script
-        run: cp android/app/src/main/assets/muse_bridge.js ios/MuseSwitcher/Resources/muse_bridge.js
+      - name: Sync shared bridge script and zh-TW table
+        run: |
+          python3 -I ios/scripts/build_zh_tw_table.py
+          python3 -I ios/scripts/augment_bridge.py
 
       - name: Generate Xcode project
         working-directory: ios

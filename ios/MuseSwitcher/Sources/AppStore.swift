@@ -11,10 +11,16 @@ final class AppStore: ObservableObject {
     @Published var busy = false
 
     let pool = WebViewPool()
+    let batch = BatchRunner()
+    let patrol = PatrolService()
     var appIsActive = true {
         didSet {
             if appIsActive && !oldValue, let id = state.activeAccountId {
                 pool.probeQuota(accountId: id, force: true)
+            }
+            if appIsActive != oldValue {
+                batch.appActiveChanged(appIsActive)
+                patrol.appActiveChanged(appIsActive)
             }
         }
     }
@@ -29,8 +35,36 @@ final class AppStore: ObservableObject {
 
     init() {
         load()
+        migrateToTaiwanChinese()
         pool.store = self
+        batch.store = self
+        patrol.store = self
         pool.setActive(state.activeAccountId)
+        patrol.configure()
+    }
+
+    /// Lets the batch runner and patrol change persisted state through the store.
+    func mutate(persist: Bool = true, _ change: (inout PersistedState) -> Void) {
+        change(&state)
+        if persist { save() }
+    }
+
+    /// One-time conversion of Simplified-Chinese quick prompts (imported from the
+    /// desktop backup) into Taiwan Traditional Chinese.
+    private func migrateToTaiwanChinese() {
+        guard !state.settings.zhTWMigrated else { return }
+        state.settings.quickPrompts = state.settings.quickPrompts.map(Self.taiwanized)
+        for i in state.accounts.indices {
+            state.accounts[i].alias = state.accounts[i].alias.zhTW
+            state.accounts[i].note = state.accounts[i].note.zhTW
+            state.accounts[i].tags = state.accounts[i].tags.map(\.zhTW)
+        }
+        state.settings.zhTWMigrated = true
+        save()
+    }
+
+    static func taiwanized(_ p: QuickPrompt) -> QuickPrompt {
+        QuickPrompt(id: p.id, label: p.label.zhTW, content: p.content.zhTW)
     }
 
     // MARK: - Persistence
@@ -142,7 +176,12 @@ final class AppStore: ObservableObject {
         let prevAuth = state.accounts[i].authState
         state.accounts[i].authState = authState
         state.accounts[i].botState = botState
-        if prevAuth != authState { save() }
+        if prevAuth != authState {
+            save()
+            if authState == "logged_out", prevAuth == "authenticated" {
+                notify(title: "Muse 帳號已登出", body: "「\(state.accounts[i].alias)」需要重新登入。")
+            }
+        }
         let alias = state.accounts[i].alias
         let isActive = accountId == state.activeAccountId
         if prevBot == "working" && botState == "idle" && (!isActive || !appIsActive) {
@@ -162,7 +201,24 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private func notify(title: String, body: String) {
+    // MARK: - Auto-approve log
+
+    func recordAutoApprove(accountId: String, label: String) {
+        guard let acc = account(accountId) else { return }
+        state.autoApproveLog.insert(AutoApproveEvent(accountId: accountId, alias: acc.alias, label: label.zhTW), at: 0)
+        if state.autoApproveLog.count > 100 { state.autoApproveLog.removeLast(state.autoApproveLog.count - 100) }
+        save()
+        if !appIsActive || accountId != state.activeAccountId {
+            notify(title: "已自動核准工具權限", body: "「\(acc.alias)」：\(label.zhTW.isEmpty ? "允許" : label.zhTW)")
+        }
+    }
+
+    func clearAutoApproveLog() {
+        state.autoApproveLog.removeAll()
+        save()
+    }
+
+    func notify(title: String, body: String) {
         if appIsActive {
             show("\(title)：\(body)")
             return
@@ -236,10 +292,18 @@ final class AppStore: ObservableObject {
         var s = state.settings
         change(&s)
         guard s != state.settings else { return }
-        let uaChanged = s.desktopUserAgent != state.settings.desktopUserAgent
+        let old = state.settings
         state.settings = s
         save()
-        if uaChanged { pool.applyUserAgentToAll() }
+        if s.desktopUserAgent != old.desktopUserAgent { pool.applyUserAgentToAll() }
+        if s.autoApproveEnabled != old.autoApproveEnabled
+            || s.autoApprovePreferAlways != old.autoApprovePreferAlways
+            || s.autoApproveAllTools != old.autoApproveAllTools {
+            pool.applyAutoApproveToAll()
+        }
+        if s.patrolIntervalMinutes != old.patrolIntervalMinutes || s.backgroundPatrol != old.backgroundPatrol {
+            patrol.configure()
+        }
     }
 
     var webDavPassword: String {
@@ -268,7 +332,10 @@ final class AppStore: ObservableObject {
     func importBackup(_ data: Data, passphrase: String) async throws -> (added: Int, updated: Int, cookies: Int) {
         let payload = try BackupCrypto.decrypt(data, passphrase: passphrase)
         var added = 0, updated = 0, cookieCount = 0
-        for dto in payload.accounts {
+        for var dto in payload.accounts {
+            dto.alias = dto.alias.zhTW
+            dto.note = dto.note.zhTW
+            dto.tags = dto.tags.map(\.zhTW)
             if let i = state.accounts.firstIndex(where: { $0.id == dto.id }) {
                 state.accounts[i].alias = dto.alias
                 state.accounts[i].email = dto.email
@@ -294,7 +361,9 @@ final class AppStore: ObservableObject {
         }
         if !payload.quickPrompts.isEmpty {
             var merged = state.settings.quickPrompts
-            for p in payload.quickPrompts where !merged.contains(where: { $0.id == p.id }) { merged.append(p) }
+            for p in payload.quickPrompts.map(Self.taiwanized) {
+                if let i = merged.firstIndex(where: { $0.id == p.id }) { merged[i] = p } else { merged.append(p) }
+            }
             state.settings.quickPrompts = merged
         }
         if state.activeAccountId == nil {

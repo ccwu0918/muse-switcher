@@ -8,7 +8,7 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "1.9.9"
-    CURRENT_PROJECT_VERSION: "3"
+    CURRENT_PROJECT_VERSION: "4"
     DEVELOPMENT_LANGUAGE: zh-Hant
 targets:
   MuseSwitcher:
@@ -18,6 +18,13 @@ targets:
     sources:
       - path: MuseSwitcher/Sources
       - path: MuseSwitcher/Resources
+    info:
+      path: MuseSwitcher/Info.plist
+      properties:
+        BGTaskSchedulerPermittedIdentifiers:
+          - io.github.ccwu0918.museswitcher.zhtw.patrol
+        UIBackgroundModes:
+          - fetch
     settings:
       base:
         PRODUCT_NAME: MuseSwitcher

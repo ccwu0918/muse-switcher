@@ -2,6 +2,9 @@ import SwiftUI
 
 struct AccountListView: View {
     @EnvironmentObject var store: AppStore
+    @EnvironmentObject var batch: BatchRunner
+    @EnvironmentObject var patrol: PatrolService
+    @State private var showBatch = false
     @Binding var showAdd: Bool
     @Binding var showSettings: Bool
     @Binding var editing: AccountRecord?
@@ -57,12 +60,41 @@ struct AccountListView: View {
                 Button { showAdd = true } label: { Image(systemName: "plus") }
                     .accessibilityLabel("新增帳號")
             }
-            ToolbarItem(placement: .bottomBar) {
+            ToolbarItemGroup(placement: .bottomBar) {
                 Button { store.switchToBestQuota() } label: {
                     Label("切換到額度最多的帳號", systemImage: "bolt.fill")
                 }
                 .disabled(store.accounts.count < 2)
+                Spacer()
+                Button { showBatch = true } label: {
+                    Label("多帳號批次產線", systemImage: batch.isRunning ? "gearshape.2.fill" : "gearshape.2")
+                }
+                .disabled(store.accounts.isEmpty)
+                Button { Task { await patrol.runOnce(reason: .manual) } } label: {
+                    if patrol.isPatrolling {
+                        ProgressView()
+                    } else {
+                        Label("立即巡檢所有帳號", systemImage: "checklist")
+                    }
+                }
+                .disabled(store.accounts.isEmpty || patrol.isPatrolling)
             }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if patrol.isPatrolling || batch.isRunning {
+                VStack(spacing: 2) {
+                    if patrol.isPatrolling { Text(patrol.progressText) }
+                    if batch.isRunning { Text("批次產線：\(batch.statusLine)") }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .background(.bar)
+            }
+        }
+        .sheet(isPresented: $showBatch) {
+            BatchView()
         }
         .confirmationDialog("確定刪除這個帳號？", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }),
                             titleVisibility: .visible, presenting: confirmDelete) { acc in

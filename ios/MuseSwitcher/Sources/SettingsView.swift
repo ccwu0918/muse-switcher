@@ -18,8 +18,12 @@ struct BackupDocument: FileDocument {
 
 struct SettingsView: View {
     @EnvironmentObject var store: AppStore
+    @EnvironmentObject var patrol: PatrolService
     @Environment(\.dismiss) private var dismiss
 
+    @State private var confirmAutoApprove = false
+    @State private var confirmAllTools = false
+    @State private var showApproveLog = false
     @State private var editingPrompt: QuickPrompt?
     @State private var addingPrompt = false
 
@@ -50,6 +54,8 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 quickPromptSection
+                autoApproveSection
+                patrolSection
                 browsingSection
                 backupSection
                 webDavSection
@@ -112,6 +118,91 @@ struct SettingsView: View {
 
     // MARK: Sections
 
+    private var autoApproveSection: some View {
+        Section {
+            Toggle("自動核准工具權限", isOn: Binding(
+                get: { settings.autoApproveEnabled },
+                set: { on in
+                    if on { confirmAutoApprove = true } else { store.updateSettings { $0.autoApproveEnabled = false } }
+                }))
+            if settings.autoApproveEnabled {
+                Toggle("優先選「一律允許」", isOn: Binding(
+                    get: { settings.autoApprovePreferAlways },
+                    set: { v in store.updateSettings { $0.autoApprovePreferAlways = v } }))
+                Toggle("連破壞性指令也核准", isOn: Binding(
+                    get: { settings.autoApproveAllTools },
+                    set: { on in
+                        if on { confirmAllTools = true } else { store.updateSettings { $0.autoApproveAllTools = false } }
+                    }))
+                .tint(.red)
+            }
+            Button { showApproveLog = true } label: {
+                LabeledContent("自動核准紀錄", value: "\(store.state.autoApproveLog.count) 筆")
+            }
+        } header: {
+            Text("自動核准")
+        } footer: {
+            Text("開啟後，Muse 跳出「允許 Muse 使用工具」之類的確認時會自動按下允許，讓長時間工作與批次產線不必等你點選。刪除帳號、付款、登出、修改密碼與 rm -rf、DROP TABLE 等破壞性操作一律不會自動核准（除非另外開啟最後一項）。預設關閉；每次自動核准都會留下紀錄。")
+        }
+        .confirmationDialog("開啟自動核准？", isPresented: $confirmAutoApprove, titleVisibility: .visible) {
+            Button("開啟") { store.updateSettings { $0.autoApproveEnabled = true } }
+        } message: {
+            Text("Muse 要求使用工具（例如連線、讀寫檔案、執行程式）時，App 會替你按下允許。只在你信任這些對話的內容時開啟。")
+        }
+        .confirmationDialog("連破壞性指令也自動核准？", isPresented: $confirmAllTools, titleVisibility: .visible) {
+            Button("仍要開啟", role: .destructive) { store.updateSettings { $0.autoApproveAllTools = true } }
+        } message: {
+            Text("這會讓清空、永久刪除、rm -rf、DROP TABLE 等指令也被自動核准，可能造成無法復原的資料遺失。刪除帳號、付款與登出等帳號安全操作仍不會自動核准。")
+        }
+        .sheet(isPresented: $showApproveLog) { AutoApproveLogView() }
+    }
+
+    private var patrolSection: some View {
+        Section {
+            Picker("前景巡檢間隔", selection: Binding(
+                get: { settings.patrolIntervalMinutes },
+                set: { v in store.updateSettings { $0.patrolIntervalMinutes = v } })) {
+                Text("關閉").tag(0)
+                Text("每 15 分鐘").tag(15)
+                Text("每 30 分鐘").tag(30)
+                Text("每 1 小時").tag(60)
+                Text("每 3 小時").tag(180)
+            }
+            Toggle("App 在背景時也嘗試巡檢", isOn: Binding(
+                get: { settings.backgroundPatrol },
+                set: { v in
+                    store.updateSettings { $0.backgroundPatrol = v }
+                    if v { store.requestNotificationPermission() }
+                }))
+            Button {
+                Task { await patrol.runOnce(reason: .manual) }
+            } label: {
+                HStack {
+                    Text(patrol.isPatrolling ? patrol.progressText : "立即巡檢所有帳號")
+                    if patrol.isPatrolling { Spacer(); ProgressView() }
+                }
+            }
+            .disabled(patrol.isPatrolling || store.accounts.isEmpty)
+            if store.state.lastPatrolAtMs > 0 {
+                LabeledContent("上次巡檢", value: Self.timeText(store.state.lastPatrolAtMs))
+            }
+            if !patrol.lastSummary.isEmpty {
+                Text(patrol.lastSummary).font(.footnote).foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("背景巡檢")
+        } footer: {
+            Text("巡檢會依序開啟每個已登入的帳號，確認登入狀態並更新額度；發現帳號被登出或額度低於批次產線的門檻時會通知你。背景巡檢由 iOS 決定執行時機（可能數小時一次，低電量模式或很少開啟 App 時可能不執行），每次只檢查最久沒更新的 2 個帳號。")
+        }
+    }
+
+    static func timeText(_ ms: Int64) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_Hant_TW")
+        f.dateFormat = "M/d HH:mm"
+        return f.string(from: Date(timeIntervalSince1970: TimeInterval(ms) / 1000))
+    }
+
     private var quickPromptSection: some View {
         Section {
             ForEach(settings.quickPrompts) { p in
@@ -126,6 +217,10 @@ struct SettingsView: View {
             .onMove { from, to in store.updateSettings { $0.quickPrompts.move(fromOffsets: from, toOffset: to) } }
             Button { addingPrompt = true } label: { Label("新增快捷指令", systemImage: "plus") }
             Button("恢復預設快捷指令") { store.updateSettings { $0.quickPrompts = QuickPrompt.defaults } }
+            Button("將快捷指令轉為臺灣繁體中文") {
+                store.updateSettings { $0.quickPrompts = $0.quickPrompts.map(AppStore.taiwanized) }
+                store.show("已轉換快捷指令")
+            }
         } header: {
             Text("快捷指令")
         } footer: {
@@ -297,6 +392,36 @@ struct PromptEditor: View {
                     .disabled(prompt.label.trimmingCharacters(in: .whitespaces).isEmpty
                               || prompt.content.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
+            }
+        }
+    }
+}
+
+struct AutoApproveLogView: View {
+    @EnvironmentObject var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if store.state.autoApproveLog.isEmpty {
+                    Text("尚無自動核准紀錄").foregroundStyle(.secondary)
+                }
+                ForEach(store.state.autoApproveLog) { e in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(e.alias)：\(e.label.isEmpty ? "允許" : e.label)")
+                        Text(SettingsView.timeText(e.atMs)).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("自動核准紀錄")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("清除", role: .destructive) { store.clearAutoApproveLog() }
+                        .disabled(store.state.autoApproveLog.isEmpty)
+                }
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
             }
         }
     }

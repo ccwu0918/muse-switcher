@@ -1,0 +1,120 @@
+/* iOS helpers for the batch pipeline and patrol (Muse Switcher zh-TW iOS).
+ * Only touches the Muse page it is injected into; never sends data anywhere. */
+(function () {
+  if (!/^(?:.+\.)?muse\.ai$/i.test(location.hostname)) return;
+  if (window.__museIosBatchInstalled) return;
+  window.__museIosBatchInstalled = true;
+
+  function visible(el) {
+    if (!el || !el.isConnected) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return false;
+    try {
+      const st = getComputedStyle(el);
+      if (st.display === "none" || st.visibility === "hidden") return false;
+    } catch (_) {}
+    return true;
+  }
+
+  function disabled(b) {
+    return !!(b.disabled || b.getAttribute("aria-disabled") === "true");
+  }
+
+  const SEND_SEL = [
+    'button[aria-label*="发送"]', 'button[aria-label*="傳送"]', 'button[aria-label*="送出"]',
+    'button[aria-label*="發送"]', 'button[aria-label*="Send" i]', 'button[data-testid*="send" i]',
+    'button[type="submit"]'
+  ].join(", ");
+
+  const STOP_SEL = [
+    'button[aria-label*="Stop" i]', 'button[aria-label*="停止"]', '[data-testid*="stop" i]'
+  ].join(", ");
+
+  const NEW_CHAT_SEL = [
+    'button[aria-label*="New chat" i]', 'a[aria-label*="New chat" i]',
+    'button[aria-label*="新对话"]', 'button[aria-label*="新對話"]', 'a[href="/"]'
+  ].join(", ");
+
+  const LIMIT_RE = /(?:quota\s+(?:exceeded|reached|depleted|limit)|reached\s+your\s+(?:weekly\s+|daily\s+)?limit|out\s+of\s+(?:credits|quota)|rate\s+limit|(?:weekly|daily)\s+(?:video\s+)?(?:generation\s+)?limit|额度(?:已用完|已满|耗尽|达到上限)|額度(?:已用完|已滿|耗盡|達到上限)|本周额度已用完|本週額度已用完)/i;
+
+  window.__museIosComposerReady = function () {
+    try {
+      return Array.from(document.querySelectorAll('textarea, [contenteditable="true"]'))
+        .some((el) => !el.disabled && visible(el));
+    } catch (_) {
+      return false;
+    }
+  };
+
+  /** Clicks Muse's own send button. Returns "ok", "busy" or "no_button". */
+  window.__museIosSubmit = function () {
+    try {
+      const btns = Array.from(document.querySelectorAll(SEND_SEL)).filter(visible);
+      const btn = btns[btns.length - 1];
+      if (!btn) return "no_button";
+      if (disabled(btn)) return "busy";
+      btn.click();
+      return "ok";
+    } catch (_) {
+      return "no_button";
+    }
+  };
+
+  window.__museIosIsGenerating = function () {
+    try {
+      return Array.from(document.querySelectorAll(STOP_SEL)).some(visible);
+    } catch (_) {
+      return false;
+    }
+  };
+
+  window.__museIosNewChat = function () {
+    try {
+      const b = Array.from(document.querySelectorAll(NEW_CHAT_SEL)).find(visible);
+      if (b) { b.click(); return true; }
+    } catch (_) {}
+    return false;
+  };
+
+  /** Number of message blocks on the page, used to tell a new reply from old ones. */
+  window.__museIosMessageCount = function () {
+    try {
+      const sels = ['[data-message-author-role]', '[data-testid*="message" i]', 'article'];
+      for (const s of sels) {
+        const n = document.querySelectorAll(s).length;
+        if (n > 0) return n;
+      }
+    } catch (_) {}
+    return 0;
+  };
+
+  /** Text of the last message block (the reply), capped. */
+  window.__museIosLastReply = function () {
+    try {
+      const sels = [
+        '[data-message-author-role="assistant"]', '[data-testid*="message" i]',
+        '[data-message-author-role]', 'article'
+      ];
+      for (const s of sels) {
+        const els = Array.from(document.querySelectorAll(s)).filter((el) => (el.innerText || el.textContent || "").trim());
+        if (els.length) return String(els[els.length - 1].innerText || els[els.length - 1].textContent || "").trim().slice(0, 20000);
+      }
+      if (typeof window.__museExtractTranscript === "function") {
+        const t = String(window.__museExtractTranscript() || "");
+        const parts = t.split("\n\n---\n\n");
+        return parts[parts.length - 1].slice(0, 20000);
+      }
+    } catch (_) {}
+    return "";
+  };
+
+  /** True when the end of the page says the account hit a usage limit. */
+  window.__museIosLimitHit = function () {
+    try {
+      const txt = (document.body ? (document.body.innerText || document.body.textContent || "") : "").slice(-3000);
+      return LIMIT_RE.test(txt);
+    } catch (_) {
+      return false;
+    }
+  };
+})();

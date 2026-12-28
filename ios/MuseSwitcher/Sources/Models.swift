@@ -279,8 +279,21 @@ struct AppSettings: Codable, Equatable {
     var notificationsEnabled: Bool = true
     var quickPrompts: [QuickPrompt] = QuickPrompt.defaults
     var webDav: WebDavConfig = WebDavConfig()
+    // Auto-approve (off by default)
+    var autoApproveEnabled: Bool = false
+    var autoApprovePreferAlways: Bool = false
+    var autoApproveAllTools: Bool = false
+    // Patrol: 0 = off
+    var patrolIntervalMinutes: Int = 0
+    var backgroundPatrol: Bool = false
+    /// Imported Simplified-Chinese quick prompts have been converted once.
+    var zhTWMigrated: Bool = false
 
-    enum CodingKeys: String, CodingKey { case maxWarmWebViews, desktopUserAgent, notificationsEnabled, quickPrompts, webDav }
+    enum CodingKeys: String, CodingKey {
+        case maxWarmWebViews, desktopUserAgent, notificationsEnabled, quickPrompts, webDav
+        case autoApproveEnabled, autoApprovePreferAlways, autoApproveAllTools
+        case patrolIntervalMinutes, backgroundPatrol, zhTWMigrated
+    }
 
     init() {}
 
@@ -291,6 +304,12 @@ struct AppSettings: Codable, Equatable {
         notificationsEnabled = c.value(.notificationsEnabled, true)
         quickPrompts = c.value(.quickPrompts, QuickPrompt.defaults)
         webDav = c.value(.webDav, WebDavConfig())
+        autoApproveEnabled = c.value(.autoApproveEnabled, false)
+        autoApprovePreferAlways = c.value(.autoApprovePreferAlways, false)
+        autoApproveAllTools = c.value(.autoApproveAllTools, false)
+        patrolIntervalMinutes = c.value(.patrolIntervalMinutes, 0)
+        backgroundPatrol = c.value(.backgroundPatrol, false)
+        zhTWMigrated = c.value(.zhTWMigrated, false)
     }
 }
 
@@ -298,8 +317,14 @@ struct PersistedState: Codable {
     var activeAccountId: String?
     var accounts: [AccountRecord] = []
     var settings: AppSettings = AppSettings()
+    var autoApproveLog: [AutoApproveEvent] = []
+    var batchConfig: BatchConfig = BatchConfig()
+    var batchJobs: [BatchJob] = []
+    var lastPatrolAtMs: Int64 = 0
 
-    enum CodingKeys: String, CodingKey { case activeAccountId, accounts, settings }
+    enum CodingKeys: String, CodingKey {
+        case activeAccountId, accounts, settings, autoApproveLog, batchConfig, batchJobs, lastPatrolAtMs
+    }
 
     init() {}
 
@@ -308,5 +333,70 @@ struct PersistedState: Codable {
         activeAccountId = c.value(.activeAccountId, nil as String?)
         accounts = c.value(.accounts, [AccountRecord]())
         settings = c.value(.settings, AppSettings())
+        autoApproveLog = c.value(.autoApproveLog, [AutoApproveEvent]())
+        batchConfig = c.value(.batchConfig, BatchConfig())
+        batchJobs = c.value(.batchJobs, [BatchJob]())
+        lastPatrolAtMs = c.value(.lastPatrolAtMs, Int64(0))
+    }
+}
+
+struct AutoApproveEvent: Codable, Identifiable, Equatable {
+    var id: String = UUID().uuidString
+    var accountId: String
+    var alias: String
+    var label: String
+    var atMs: Int64 = nowMs()
+}
+
+struct BatchConfig: Codable, Equatable {
+    /// Empty = all signed-in accounts.
+    var accountIds: [String] = []
+    var minRemainingPercent: Int = 10
+    var cooldownMinutes: Int = 0
+    var maxParallel: Int = 2
+    var newChatPerJob: Bool = true
+    var jobTimeoutMinutes: Int = 15
+
+    enum CodingKeys: String, CodingKey {
+        case accountIds, minRemainingPercent, cooldownMinutes, maxParallel, newChatPerJob, jobTimeoutMinutes
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        accountIds = c.value(.accountIds, [String]())
+        minRemainingPercent = c.value(.minRemainingPercent, 10)
+        cooldownMinutes = c.value(.cooldownMinutes, 0)
+        maxParallel = c.value(.maxParallel, 2)
+        newChatPerJob = c.value(.newChatPerJob, true)
+        jobTimeoutMinutes = c.value(.jobTimeoutMinutes, 15)
+    }
+}
+
+struct BatchJob: Codable, Identifiable, Equatable {
+    enum Status: String, Codable {
+        case pending, running, waitingApproval, done, failed
+    }
+
+    var id: String = UUID().uuidString
+    var prompt: String
+    var status: Status = .pending
+    var accountId: String?
+    var accountAlias: String?
+    var createdAtMs: Int64 = nowMs()
+    var startedAtMs: Int64?
+    var finishedAtMs: Int64?
+    var output: String = ""
+    var error: String?
+
+    var statusText: String {
+        switch status {
+        case .pending: return "等待中"
+        case .running: return "執行中"
+        case .waitingApproval: return "等待核准"
+        case .done: return "完成"
+        case .failed: return "失敗"
+        }
     }
 }

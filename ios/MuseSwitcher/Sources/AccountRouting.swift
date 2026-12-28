@@ -39,4 +39,56 @@ enum AccountRouting {
         lines.append("請確認你已理解上述內容，並直接進行下一步。")
         return lines.joined(separator: "\n")
     }
+
+    // MARK: - Batch pipeline
+
+    /// Next account for a batch job: selected (or all), signed in, not busy, not
+    /// already tried for this job, past its cooldown and above the quota floor.
+    /// Unknown quota counts as 50%. Highest remaining quota wins.
+    static func pickBatchAccount(_ accounts: [AccountRecord], selected: [String], busy: Set<String>,
+                                 tried: Set<String>, minRemaining: Int,
+                                 availableAtMs: [String: Int64], now: Int64) -> AccountRecord? {
+        let candidates = accounts.filter { a in
+            if !selected.isEmpty && !selected.contains(a.id) { return false }
+            if a.authState == "logged_out" { return false }
+            if busy.contains(a.id) || tried.contains(a.id) { return false }
+            if let t = availableAtMs[a.id], t > now { return false }
+            if let r = remainingQuotaPercent(a), r < max(1, minRemaining) { return false }
+            return true
+        }
+        return candidates.max { a, b in
+            let ra = remainingQuotaPercent(a) ?? 50, rb = remainingQuotaPercent(b) ?? 50
+            if ra != rb { return ra < rb }
+            return a.createdAtMs > b.createdAtMs
+        }
+    }
+
+    /// Splits pasted text into prompts: one per line, one per blank-line paragraph,
+    /// or the whole text repeated. At most 200.
+    static func splitPrompts(_ text: String, mode: Int, repeatCount: Int) -> [String] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        switch mode {
+        case 2:
+            return Array(repeating: trimmed, count: min(200, max(1, repeatCount)))
+        case 1:
+            let normalized = trimmed.replacingOccurrences(of: "\r\n", with: "\n")
+            var parts: [String] = []
+            var current: [String] = []
+            for line in normalized.components(separatedBy: "\n") {
+                if line.trimmingCharacters(in: .whitespaces).isEmpty {
+                    if !current.isEmpty { parts.append(current.joined(separator: "\n")); current = [] }
+                } else {
+                    current.append(line)
+                }
+            }
+            if !current.isEmpty { parts.append(current.joined(separator: "\n")) }
+            return Array(parts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.prefix(200))
+        default:
+            return Array(trimmed.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+                .prefix(200))
+        }
+    }
 }
