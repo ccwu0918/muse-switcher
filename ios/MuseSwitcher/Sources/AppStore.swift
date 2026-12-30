@@ -37,6 +37,7 @@ final class AppStore: ObservableObject {
         load()
         migrateToTaiwanChinese()
         pool.store = self
+        DownloadCenter.shared.store = self
         batch.store = self
         patrol.store = self
         pool.setActive(state.activeAccountId)
@@ -64,7 +65,7 @@ final class AppStore: ObservableObject {
     }
 
     static func taiwanized(_ p: QuickPrompt) -> QuickPrompt {
-        QuickPrompt(id: p.id, label: p.label.zhTW, content: p.content.zhTW)
+        QuickPrompt(id: p.id, label: p.label.zhTW, content: p.content.zhTWPrompt)
     }
 
     // MARK: - Persistence

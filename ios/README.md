@@ -2,7 +2,7 @@
 
 非官方 iOS 移植版，以上游 Android 版（`android/`）的架構改寫成 SwiftUI。iPad 優先，iPhone 也能用，需 iOS／iPadOS 17 以上。
 
-## 功能（第一版）
+## 功能
 
 - 新增、編輯、置頂、刪除帳號；每個帳號一個獨立的網站資料儲存區（WKWebsiteDataStore），Cookie 互不干擾，切換不需重新登入
 - 各帳號的額度與狀態（回覆中、待核准、未登入）
@@ -12,7 +12,18 @@
 - 匯入／匯出 `.musebackup` 加密備份（與電腦版、Android 版互通），WebDAV 同步（僅 https，密碼存在鑰匙圈）
 - 回覆完成、待核准的通知（App 執行中時）
 
-刻意不做：自動核准工具權限、多帳號批次產線、手機中繼主機、MCP 閘道、本機橋接、背景巡檢（iOS 會在背景暫停網頁）。
+build 4 加入：自動核准工具權限、多帳號批次產線、背景巡檢。
+
+build 5（1.9.13）跟上上游 v1.9.10～1.9.13 的手機版修正：
+
+- 改用上游最新的 `muse_bridge.js`：閱讀舊訊息時不會被拉回最底部（scroll guard）、深色主題、blob／data 檔案下載
+- 下載檔案：存到「檔案」App 的「我的 iPhone › Muse Switcher › Downloads」，並開啟分享選單；https 下載與附件也會存檔（上限 50 MB）
+- Muse 語音通話與語音輸入可使用麥克風（只限 muse.ai，第一次會詢問）
+- 設定新增「Muse 網頁外觀」：跟隨系統／淺色／深色
+- WebDAV 上傳遇到資料夾不存在（HTTP 409／404）時自動建立資料夾後重試
+- 繁中轉換改用上游官方的 zh-TW 表（與電腦版、Android 版一致）；快捷指令要求 Muse 用繁體中文回覆
+
+仍未做：手機中繼主機、MCP 閘道、本機橋接。
 
 注入 Muse 網頁的腳本直接沿用 Android 版的 `muse_bridge.js`，只接受 `https://muse.ai`／`*.muse.ai` 主框架傳來的訊息。
 
@@ -43,7 +54,7 @@ cd ios && xcodegen generate && open MuseSwitcherZhTW.xcodeproj
 
 限制：
 
-- 免費 Apple ID 簽的 App **7 天後失效**，需要用 Sideloadly 重新安裝（資料會保留）
+- 免費 Apple ID 簽的 App **7 天後失效**，需要用 Sideloadly 重新安裝（資料會保留）。可在 Sideloadly 勾選自動續簽，並在 iTunes 開啟「透過 Wi-Fi 與這部 iDevice 同步」，電腦開著、在同一個 Wi-Fi 時會自動續簽
 - 同時最多 3 個自行簽署的 App
 - 建議使用專門的 Apple ID
 

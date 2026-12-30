@@ -51,7 +51,7 @@ final class WebViewPool: NSObject, ObservableObject {
         return shim + "\n" + resource("muse_bridge") + "\n" + resource("ios_quota_probe") + "\n" + resource("ios_batch")
     }()
 
-    /// Sets the auto-approve switches read by muse_bridge.js. Runs before the bridge.
+    /// Sets the auto-approve switches and the theme read by muse_bridge.js. Runs before the bridge.
     private func autoApproveScriptSource() -> String {
         let s = store?.state.settings ?? AppSettings()
         return """
@@ -60,8 +60,32 @@ final class WebViewPool: NSObject, ObservableObject {
           window.__museAutoApproveEnabled = \(s.autoApproveEnabled ? "true" : "false");
           window.__museAutoApprovePreferAlways = \(s.autoApprovePreferAlways ? "true" : "false");
           window.__museAutoApproveAllTools = \(s.autoApproveAllTools ? "true" : "false");
+          window.__museDarkModeEnabled = \(isDarkModeEnabled() ? "true" : "false");
         })();
         """
+    }
+
+    /// Effective theme for Muse pages: the setting, or the system appearance for "system".
+    func isDarkModeEnabled() -> Bool {
+        switch store?.state.settings.darkMode ?? "system" {
+        case "dark": return true
+        case "light": return false
+        default:
+            let style = UIApplication.shared.connectedScenes
+                .compactMap { ($0 as? UIWindowScene)?.traitCollection.userInterfaceStyle }
+                .first ?? UITraitCollection.current.userInterfaceStyle
+            return style == .dark
+        }
+    }
+
+    /// Applies the theme to open pages now (the bridge keeps it on later DOM changes).
+    func applyDarkModeToAll() {
+        let dark = isDarkModeEnabled() ? "true" : "false"
+        let js = "window.__museDarkModeEnabled = \(dark); if (typeof window.__museApplyDarkTheme === 'function') { window.__museApplyDarkTheme(\(dark)); }"
+        for wv in views.values {
+            installUserScripts(wv.configuration.userContentController)
+            if Self.isMuse(wv.url) { wv.evaluateJavaScript(js) }
+        }
     }
 
     private func installUserScripts(_ ucc: WKUserContentController) {
@@ -252,8 +276,13 @@ final class WebViewPool: NSObject, ObservableObject {
                   let qd = q.data(using: .utf8),
                   let quota = try? JSONDecoder().decode(QuotaInfo.self, from: qd) else { return }
             store?.updateQuota(accountId: accountId, quota: quota)
+        case "download_request":
+            guard let url = obj["url"] as? String, !url.isEmpty else { return }
+            DownloadCenter.shared.handleBridgeRequest(
+                webView: wv, url: url,
+                fileName: String((obj["fileName"] as? String ?? "").prefix(200)),
+                mimeType: String((obj["mimeType"] as? String ?? "").prefix(120)))
         default:
-            // Blob downloads are intentionally not supported on iOS.
             break
         }
     }
@@ -444,12 +473,41 @@ final class WebViewPool: NSObject, ObservableObject {
 extension WebViewPool: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = navigationAction.request.url, let scheme = url.scheme?.lowercased() else { return .cancel }
+        // <a download> and similar: save the file instead of navigating.
+        if navigationAction.shouldPerformDownload, ["http", "https", "blob", "data"].contains(scheme) { return .download }
         if ["http", "https", "about", "blob", "data"].contains(scheme) { return .allow }
         // Only user-tapped mailto: links leave the app; other custom schemes are blocked.
         if scheme == "mailto", navigationAction.navigationType == .linkActivated {
             await UIApplication.shared.open(url)
         }
         return .cancel
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        // Attachments (Content-Disposition) and types the web view cannot show become downloads.
+        if let http = navigationResponse.response as? HTTPURLResponse,
+           let disposition = http.value(forHTTPHeaderField: "Content-Disposition"),
+           disposition.lowercased().hasPrefix("attachment") {
+            return .download
+        }
+        return navigationResponse.canShowMIMEType ? .allow : .download
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = DownloadCenter.shared
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = DownloadCenter.shared
+    }
+
+    /// Muse voice calls and dictation: microphone only, only for muse.ai. The system still asks
+    /// the user once for microphone access (NSMicrophoneUsageDescription).
+    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision {
+        let host = origin.host.lowercased()
+        guard origin.protocol == "https", host == "muse.ai" || host.hasSuffix(".muse.ai") else { return .deny }
+        return type == .microphone ? .grant : .prompt
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

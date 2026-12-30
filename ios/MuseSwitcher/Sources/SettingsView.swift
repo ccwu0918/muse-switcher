@@ -232,6 +232,14 @@ struct SettingsView: View {
         Section {
             Toggle("使用桌面版網頁", isOn: Binding(get: { settings.desktopUserAgent },
                                               set: { v in store.updateSettings { $0.desktopUserAgent = v } }))
+            Picker("Muse 網頁外觀", selection: Binding(get: { settings.darkMode }, set: { v in
+                store.updateSettings { $0.darkMode = v }
+                store.pool.applyDarkModeToAll()
+            })) {
+                Text("跟隨系統").tag("system")
+                Text("淺色").tag("light")
+                Text("深色").tag("dark")
+            }
             Stepper("同時保留 \(settings.maxWarmWebViews) 個帳號的網頁",
                     value: Binding(get: { settings.maxWarmWebViews },
                                    set: { v in store.updateSettings { $0.maxWarmWebViews = v } }),
@@ -243,7 +251,7 @@ struct SettingsView: View {
         } header: {
             Text("瀏覽與通知")
         } footer: {
-            Text("保留的網頁越多，切換越快，但會使用較多記憶體；iPhone 建議 2～3 個。iOS 會在 App 進入背景後暫停網頁，通知只在 App 仍執行時有效。")
+            Text("保留的網頁越多，切換越快，但會使用較多記憶體；iPhone 建議 2～3 個。iOS 會在 App 進入背景後暫停網頁，通知只在 App 仍執行時有效。從 Muse 下載的檔案存在「檔案」App 的「我的 iPhone › Muse Switcher › Downloads」。")
         }
     }
 

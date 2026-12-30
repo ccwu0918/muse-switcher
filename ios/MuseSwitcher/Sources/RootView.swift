@@ -4,6 +4,8 @@ import WebKit
 struct RootView: View {
     @EnvironmentObject var store: AppStore
     @EnvironmentObject var pool: WebViewPool
+    @ObservedObject private var downloads = DownloadCenter.shared
+    @Environment(\.colorScheme) private var colorScheme
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     @State private var showAdd = false
     @State private var showSettings = false
@@ -27,6 +29,12 @@ struct RootView: View {
         }
         .sheet(item: $pool.popup) { item in
             PopupSheet(webView: item.webView)
+        }
+        .sheet(item: $downloads.shareFile) { file in
+            ShareSheet(url: file.url)
+        }
+        .onChange(of: colorScheme) { _, _ in
+            if store.state.settings.darkMode == "system" { pool.applyDarkModeToAll() }
         }
         .overlay(alignment: .bottom) {
             if let msg = store.toast {

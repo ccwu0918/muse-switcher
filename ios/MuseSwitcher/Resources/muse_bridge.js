@@ -3,8 +3,8 @@
   if (!/^(?:.+\.)?muse\.ai$/i.test(location.hostname)) return;
 
   const ACCOUNT_SAFETY_RE = /(?:(?:退出登录|退出登錄|登出)|(?:注销账号|注銷帳號|登出帳號)|(?:注销|注銷|登出)|(?:删除账号|刪除帳號)|(?:永久删除|永久刪除)|(?:取消订阅|取消訂閱)|支付|付款|(?:购买|購買)|充值|(?:转账|轉帳)|(?:更改邮箱|更改郵箱|更改電子郵件)|停用|封禁|(?:绑定银行卡|綁定銀行卡|繫結銀行卡)|log\s*out|sign\s*out|delete\s*account|deactivate|cancel\s*subscription|payment|purchase|billing|checkout|subscribe|charge|transfer|credit\s*card)/i;
-  const BASE_DANGER_RE = /(?:(?:删除|刪除)|移除|清空|(?:覆盖|覆蓋|覆寫)|格式化|重置|(?:断开|斷開)|(?:撤销|撤銷)|(?:密码|密碼)|(?:凭证|憑證)|(?:密钥|密鑰)|delete|remove|drop|wipe|format|reset|disconnect|revoke|password|credential|secret|token|sudo|rm\s+-rf)/i;
-  const MODAL_DESTRUCTIVE_RE = /(?:(?:删除|刪除)|移除|清空|清除|重置|(?:断开|斷開)|(?:撤销|撤銷)|(?:销毁|銷毀|銷燬)|格式化|delete|remove|clear\s+(?:all|chat|history|data)|reset|disconnect|revoke|destroy|erase|wipe)/i;
+  const BASE_DANGER_RE = /(?:(?:删除|刪除)|移除|清空|(?:覆盖|覆蓋|覆寫)|格式化|(?:重置|重設)|(?:断开|斷開)|(?:撤销|撤銷)|(?:密码|密碼)|(?:凭证|憑證)|(?:密钥|密鑰)|delete|remove|drop|wipe|format|reset|disconnect|revoke|password|credential|secret|token|sudo|rm\s+-rf)/i;
+  const MODAL_DESTRUCTIVE_RE = /(?:(?:删除|刪除)|移除|清空|清除|(?:重置|重設)|(?:断开|斷開)|(?:撤销|撤銷)|(?:销毁|銷毀|銷燬)|格式化|delete|remove|clear\s+(?:all|chat|history|data)|reset|disconnect|revoke|destroy|erase|wipe)/i;
   const PROMPT_RE = /(?:(?:允许|允許)\s*muse|(?:直接连接|直接連接|直接連線)|(?:始终允许|始終允許)|(?:总是允许|總是允許)|(?:全部允许|全部允許)|(?:允许一次|允許一次)|(?:请求权限|請求權限)|(?:需要您的批准|需要您的批準|需要您的核准)|(?:需要你的批准|需要你的批準|需要你的核准)|(?:是否允许|是否允許)|(?:授权访问|授權訪問|授權存取)|(?:确认执行|確認執行)|(?:运行命令|運行命令|執行指令)|(?:执行命令|執行命令|執行指令)|(?:调用工具|調用工具|呼叫工具)|(?:允许|允許).{0,24}(?:(?:打开|打開|開啟)|(?:连接|連接|連線)|(?:访问|訪問|存取)|(?:执行|執行)|(?:运行|運行|執行)|(?:读取|讀取)|(?:写入|寫入)|(?:调用|調用|呼叫)|(?:发送|發送|傳送)|(?:创建|創建|建立)|修改|使用)|allow\s*muse|direct\s*connection|always\s*allow|allow\s*once|permission\s*request|approval\s*required|needs\s*your\s*approval|confirm\s+(?:tool|command|action|execution|permission|access)|run\s+(?:command|tool|script)|execute\s+(?:command|tool))/i;
   const ALWAYS_BTN_RE = /^(?:(?:总是允许此站点|總是允許此站點|總是允許此網站)|(?:总是允许|總是允許)|(?:始终允许|始終允許)|(?:一律允许|一律允許)|(?:全部允许|全部允許)|always\s*allow(?:\s*this\s*site)?|allow\s*(?:always|all))$/i;
   const ONCE_BTN_RE = /^(?:(?:允许一次|允許一次)|(?:本次允许|本次允許)|(?:仅允许一次|僅允許一次)|(?:允许|允許)|(?:允许运行|允許運行|允許執行)|(?:允许执行|允許執行)|(?:批准|批準|核准)|同意|(?:确认授权|確認授權)|(?:确认允许|確認允許)|allow\s*once|allow|approve|authorize|grant)$/i;
@@ -112,7 +112,7 @@
     const tail = btns.slice(-80);
     const preferAlways = window.__museAutoApprovePreferAlways === true;
     const allowAll = window.__museAutoApproveAllTools === true;
-    const DESTRUCTIVE_CMD_RE = /\brm\s+-[a-z]*r[a-z]*f|\bdrop\s+(?:table|database)\b|\btruncate\s+table\b|\bmkfs\b|清空全部|(?:永久删除|永久刪除)|(?:删除所有|刪除所有)|(?:重置密码|重置密碼)|(?:修改密码|修改密碼)/i;
+    const DESTRUCTIVE_CMD_RE = /\brm\s+-[a-z]*r[a-z]*f|\bdrop\s+(?:table|database)\b|\btruncate\s+table\b|\bmkfs\b|清空全部|(?:永久删除|永久刪除)|(?:删除所有|刪除所有)|(?:重置密码|重置密碼|重設密碼)|(?:修改密码|修改密碼)/i;
 
     for (let i = tail.length - 1; i >= 0; i--) {
       const btn = tail[i];
@@ -387,6 +387,65 @@
     } catch (_) {}
   }
 
+  function requestNativeDownload(url, fileName, mimeType) {
+    if (!url || typeof url !== "string") return false;
+    if (postBridge({ type: "download_request", url: url, fileName: fileName || "", mimeType: mimeType || "" })) {
+      return true;
+    }
+    if (window.MuseAndroid && typeof window.MuseAndroid.reportDownloadRequest === "function") {
+      try {
+        window.MuseAndroid.reportDownloadRequest(url, fileName || "", mimeType || "");
+        return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  function maybeInterceptAnchorDownload(anchor) {
+    if (!anchor || anchor.tagName !== "A") return false;
+    const rawHref = anchor.href || anchor.getAttribute("href") || "";
+    if (!rawHref) return false;
+    const dlName = (anchor.getAttribute("download") || anchor.download || "").trim();
+    if (rawHref.startsWith("blob:")) {
+      return requestNativeDownload(rawHref, dlName, "");
+    }
+    if (rawHref.startsWith("data:")) {
+      // Respect MuseJsBridge's 700,000-char WebMessage cap so oversized data: URLs fall back cleanly
+      if (rawHref.length > 680000) return false;
+      return requestNativeDownload(rawHref, dlName, "");
+    }
+    if (anchor.hasAttribute("download") && rawHref.startsWith("https://")) {
+      return requestNativeDownload(rawHref, dlName, "");
+    }
+    return false;
+  }
+
+  // Intercept both programmatic `a.click()` and user-clicked `<a download>` links so blob:/data:
+  // document downloads (e.g. .ovpn, .txt, .js) preserve exact filenames and never get silently dropped.
+  if (!window.__museAnchorDownloadHooked) {
+    window.__museAnchorDownloadHooked = true;
+    try {
+      const origAnchorClick = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        try {
+          if (maybeInterceptAnchorDownload(this)) return;
+        } catch (_) {}
+        return origAnchorClick.apply(this, arguments);
+      };
+    } catch (_) {}
+    try {
+      document.addEventListener("click", function (ev) {
+        try {
+          const target = ev.target && ev.target.closest ? ev.target.closest("a[href]") : null;
+          if (target && maybeInterceptAnchorDownload(target)) {
+            ev.preventDefault();
+            ev.stopPropagation();
+          }
+        } catch (_) {}
+      }, true);
+    } catch (_) {}
+  }
+
   window.__museExportBlobDownload = async function (transferId, url, suggestedName, mimeType) {
     const sendChunk = (chunk) => {
       if (postBridge({ type: "download_chunk", transferId: transferId, chunk: chunk })) return;
@@ -448,6 +507,332 @@
     }
   };
 
-  setInterval(scanPage, 1600);
+  function parseRgbColor(bg) {
+    if (!bg || bg === "transparent" || bg === "rgba(0, 0, 0, 0)") return null;
+    const m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) return null;
+    if (m[4] !== undefined && parseFloat(m[4]) < 0.1) return null;
+    const r = Number(m[1]);
+    const g = Number(m[2]);
+    const b = Number(m[3]);
+    const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+    return { r, g, b, lum, chroma };
+  }
+
+  function hasLightChromaticSurface(el) {
+    let cur = el;
+    let depth = 0;
+    while (cur && cur.nodeType === 1 && depth < 5) {
+      if (cur.hasAttribute("data-muse-dark-bg")) return false;
+      const bg = parseRgbColor(getComputedStyle(cur).backgroundColor);
+      if (bg) {
+        return bg.lum > 0.65 && bg.chroma >= 42;
+      }
+      cur = cur.parentElement;
+      depth += 1;
+    }
+    return false;
+  }
+
+  let darkCheckedNodes = new WeakSet();
+
+  function clearDarkModeTags() {
+    darkCheckedNodes = new WeakSet();
+    document.querySelectorAll("[data-muse-dark-bg], [data-muse-dark-fg]").forEach((el) => {
+      el.removeAttribute("data-muse-dark-bg");
+      el.removeAttribute("data-muse-dark-fg");
+    });
+  }
+
+  function tagDarkModeSurfaces() {
+    try {
+      if (document.documentElement.getAttribute("data-muse-dark") !== "1") return;
+      const nodes = document.querySelectorAll(
+        "body, main, header, nav, aside, footer, section, article, div, form, textarea, input, button, ul, li, p, span, h1, h2, h3, h4, a, table, tr, td, th"
+      );
+      const limit = Math.min(nodes.length, 1500);
+      // Batch reads first, then writes, to avoid forced synchronous style recalculation thrashing
+      const toBg1 = [];
+      const toBg2 = [];
+      const toFg = [];
+      for (let i = 0; i < limit; i++) {
+        const el = nodes[i];
+        if (!el || el.nodeType !== 1 || darkCheckedNodes.has(el)) continue;
+        darkCheckedNodes.add(el);
+        const hasBgTag = el.hasAttribute("data-muse-dark-bg");
+        const hasFgTag = el.hasAttribute("data-muse-dark-fg");
+        if (hasBgTag && hasFgTag) continue;
+        const cs = getComputedStyle(el);
+        if (!hasBgTag) {
+          const bg = parseRgbColor(cs.backgroundColor);
+          if (bg && bg.lum > 0.72 && bg.chroma < 42) {
+            if (bg.lum > 0.92) toBg1.push(el);
+            else toBg2.push(el);
+          }
+        }
+        if (!hasFgTag) {
+          const fg = parseRgbColor(cs.color);
+          if (fg && fg.lum < 0.42 && fg.chroma < 45 && !hasLightChromaticSurface(el)) {
+            toFg.push(el);
+          }
+        }
+      }
+      for (let i = 0; i < toBg1.length; i++) toBg1[i].setAttribute("data-muse-dark-bg", "1");
+      for (let i = 0; i < toBg2.length; i++) toBg2[i].setAttribute("data-muse-dark-bg", "2");
+      for (let i = 0; i < toFg.length; i++) toFg[i].setAttribute("data-muse-dark-fg", "1");
+    } catch (_) {}
+  }
+
+  window.__museApplyDarkTheme = function (enabled) {
+    try {
+      const dark = Boolean(enabled);
+      document.documentElement.style.colorScheme = dark ? "dark" : "light";
+      let styleEl = document.getElementById("muse-switcher-dark-css");
+      if (!dark) {
+        document.documentElement.removeAttribute("data-muse-dark");
+        if (styleEl) styleEl.remove();
+        clearDarkModeTags();
+        return;
+      }
+      // Check if Muse natively switched to dark mode; only apply non-destructive dark CSS if page is still light
+      document.documentElement.removeAttribute("data-muse-dark");
+      const bodyC = document.body ? parseRgbColor(getComputedStyle(document.body).backgroundColor) : null;
+      const htmlC = parseRgbColor(getComputedStyle(document.documentElement).backgroundColor);
+      const effectiveLum = bodyC !== null ? bodyC.lum : (htmlC !== null ? htmlC.lum : null);
+      if (effectiveLum !== null && effectiveLum < 0.35) {
+        if (styleEl) styleEl.remove();
+        clearDarkModeTags();
+        return;
+      }
+      // Non-destructive CSS dark theming: NEVER use filter: invert/hue-rotate on html,
+      // because CSS hue-rotate(180deg) clamps saturated reds into pink even when double-inverted on <img>.
+      if (!styleEl) {
+        styleEl = document.createElement("style");
+        styleEl.id = "muse-switcher-dark-css";
+        styleEl.textContent = [
+          'html[data-muse-dark="1"], html[data-muse-dark="1"] body { background-color: #141518 !important; color: #eceef2 !important; }',
+          'html[data-muse-dark="1"] [data-muse-dark-bg="1"] { background-color: #141518 !important; border-color: rgba(255,255,255,0.10) !important; }',
+          'html[data-muse-dark="1"] [data-muse-dark-bg="2"] { background-color: #1f2228 !important; border-color: rgba(255,255,255,0.12) !important; }',
+          'html[data-muse-dark="1"] [data-muse-dark-fg="1"] { color: #eceef2 !important; }',
+          'html[data-muse-dark="1"] textarea, html[data-muse-dark="1"] input { background-color: #1f2228 !important; color: #eceef2 !important; border-color: rgba(255,255,255,0.14) !important; }',
+          'html[data-muse-dark="1"] textarea::placeholder, html[data-muse-dark="1"] input::placeholder { color: #8c929e !important; }',
+        ].join("\n");
+        (document.head || document.documentElement).appendChild(styleEl);
+      }
+      darkCheckedNodes = new WeakSet();
+      document.documentElement.setAttribute("data-muse-dark", "1");
+      tagDarkModeSurfaces();
+    } catch (_) {}
+  };
+
+  if (typeof window.__museDarkModeEnabled === "boolean") {
+    window.__museApplyDarkTheme(window.__museDarkModeEnabled);
+  }
+
+  // Reading-history scroll guard for mobile WebView: blocks unsolicited scroll-to-bottom yanks while reading older messages
+  (function () {
+    if (window.__museScrollGuardInstalled) return;
+    window.__museScrollGuardInstalled = true;
+    let userReadingHistory = false;
+    let lockedScroller = null;
+    let prevLockedDist = null;
+    let lastUserScrollInputTs = 0;
+    let lastUserDownScrollTs = 0;
+    let lastUserNavClickTs = 0;
+    let lastTouchY = null;
+    let lastPath = location.pathname + location.search;
+
+    const scrollTopDesc = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+    const origGetScrollTop = scrollTopDesc && typeof scrollTopDesc.get === "function" ? scrollTopDesc.get : null;
+    const origSetScrollTop = scrollTopDesc && typeof scrollTopDesc.set === "function" ? scrollTopDesc.set : null;
+    const getScrollTop = (el) => {
+      try { return origGetScrollTop ? origGetScrollTop.call(el) : (el.scrollTop || 0); } catch (_) { return 0; }
+    };
+    const isColRev = (el) => {
+      try { return getComputedStyle(el).flexDirection === "column-reverse"; } catch (_) { return false; }
+    };
+    const isMainFeedScroller = (el) => {
+      if (!el || el.nodeType !== 1 || !el.isConnected) return false;
+      if (el === document.body || el === document.documentElement) return false;
+      if (el.closest && el.closest('nav, aside, header, footer, form, pre, code, [role="dialog"], [role="menu"], [contenteditable]')) return false;
+      const ch = el.clientHeight || 0;
+      const sh = el.scrollHeight || 0;
+      if (ch < 180 || sh <= ch + 40) return false;
+      try {
+        const r = el.getBoundingClientRect();
+        if (r.width < 200) return false;
+        const st = getComputedStyle(el);
+        return /(auto|scroll|overlay)/.test(st.overflowY || st.overflow || "");
+      } catch (_) {
+        return false;
+      }
+    };
+    const distFromBottom = (el) => {
+      const st = getScrollTop(el);
+      if (st < 0 || isColRev(el)) return Math.abs(st);
+      return Math.max(0, (el.scrollHeight || 0) - st - (el.clientHeight || 0));
+    };
+    const findFeedFromTarget = (node) => {
+      let cur = node && node.nodeType === 1 ? node : node && node.parentElement;
+      let best = null;
+      for (let d = 0; cur && d < 24; d++, cur = cur.parentElement) {
+        if (isMainFeedScroller(cur)) best = cur;
+      }
+      return best;
+    };
+    const lockFeed = (sc) => {
+      userReadingHistory = true;
+      lockedScroller = sc;
+      prevLockedDist = distFromBottom(sc);
+    };
+    const unlockFeed = () => {
+      userReadingHistory = false;
+      prevLockedDist = null;
+    };
+    const resetIfRouteChanged = () => {
+      const curPath = location.pathname + location.search;
+      if (curPath !== lastPath) {
+        lastPath = curPath;
+        userReadingHistory = false;
+        lockedScroller = null;
+        prevLockedDist = null;
+      }
+    };
+
+    document.addEventListener("touchstart", (ev) => {
+      resetIfRouteChanged();
+      lastTouchY = ev.touches && ev.touches.length === 1 ? ev.touches[0].clientY : null;
+    }, { capture: true, passive: true });
+
+    document.addEventListener("touchmove", (ev) => {
+      if (!ev.touches || ev.touches.length !== 1) {
+        lastTouchY = null;
+        return;
+      }
+      const now = Date.now();
+      lastUserScrollInputTs = now;
+      const sc = findFeedFromTarget(ev.target);
+      if (sc && lastTouchY !== null) {
+        const dy = ev.touches[0].clientY - lastTouchY;
+        lastTouchY = ev.touches[0].clientY;
+        if (dy > 2) {
+          lockFeed(sc);
+        } else if (dy < -2) {
+          lastUserDownScrollTs = now;
+          if (distFromBottom(sc) <= 24) unlockFeed();
+        }
+      }
+    }, { capture: true, passive: true });
+
+    const clearTouch = () => { lastTouchY = null; };
+    document.addEventListener("touchend", clearTouch, { capture: true, passive: true });
+    document.addEventListener("touchcancel", clearTouch, { capture: true, passive: true });
+
+    document.addEventListener("pointerdown", (ev) => {
+      const now = Date.now();
+      lastUserScrollInputTs = now;
+      const btn = ev.target && ev.target.closest ? ev.target.closest('button, [role="button"], a[href]') : null;
+      if (btn) {
+        const lbl = ((btn.getAttribute("aria-label") || "") + " " + (btn.getAttribute("title") || "") + " " + (btn.textContent || "")).toLowerCase();
+        const isExplicitNav = /send|submit|bottom|latest|(?:发送|發送|傳送)|提交|回到底部|最新/.test(lbl);
+        const insideLockedFeed = Boolean(lockedScroller && lockedScroller.isConnected && lockedScroller.contains(btn));
+        if (isExplicitNav) {
+          lastUserNavClickTs = now;
+          unlockFeed();
+        } else if (!insideLockedFeed) {
+          lastUserNavClickTs = now;
+        }
+      }
+    }, { capture: true, passive: true });
+
+    document.addEventListener("scroll", (ev) => {
+      resetIfRouteChanged();
+      const sc = ev.target;
+      if (!isMainFeedScroller(sc)) return;
+      const d = distFromBottom(sc);
+      const now = Date.now();
+      if (userReadingHistory && sc === lockedScroller) {
+        if (prevLockedDist !== null && d < prevLockedDist - 1 && now - lastUserDownScrollTs < 450) {
+          lastUserDownScrollTs = now;
+        }
+        prevLockedDist = d;
+        if (d <= 20 && (now - lastUserDownScrollTs < 650 || now - lastUserNavClickTs < 450)) {
+          unlockFeed();
+        }
+      } else if (!userReadingHistory && d > 60 && now - lastUserScrollInputTs < 600) {
+        lockFeed(sc);
+      }
+    }, { capture: true, passive: true });
+
+    const shouldBlockProgrammaticScroll = (targetEl, isDownward, allowDescendant) => {
+      resetIfRouteChanged();
+      if (!userReadingHistory) return false;
+      if (Date.now() - lastUserNavClickTs < 300) return false;
+      if (!lockedScroller || !lockedScroller.isConnected) {
+        unlockFeed();
+        lockedScroller = null;
+        return false;
+      }
+      if (!isDownward) return false;
+      if (targetEl === lockedScroller) return true;
+      return Boolean(allowDescendant && targetEl instanceof Node && lockedScroller.contains(targetEl));
+    };
+
+    if (origGetScrollTop && origSetScrollTop) {
+      try {
+        Object.defineProperty(Element.prototype, "scrollTop", {
+          configurable: true,
+          enumerable: scrollTopDesc.enumerable,
+          get() { return origGetScrollTop.call(this); },
+          set(val) {
+            const cur = origGetScrollTop.call(this);
+            const num = Number(val);
+            if (shouldBlockProgrammaticScroll(this, Number.isFinite(num) && num > cur + 8, false)) return;
+            origSetScrollTop.call(this, val);
+          },
+        });
+      } catch (_) {}
+    }
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    if (typeof origScrollIntoView === "function") {
+      Element.prototype.scrollIntoView = function (...args) {
+        if (shouldBlockProgrammaticScroll(this, true, true)) return;
+        return origScrollIntoView.apply(this, args);
+      };
+    }
+    const wrapScrollTo = (origFn) => function (...args) {
+      let targetTop = null;
+      if (args.length >= 2 && typeof args[1] === "number") targetTop = args[1];
+      else if (args[0] && typeof args[0] === "object" && typeof args[0].top === "number") targetTop = args[0].top;
+      if (shouldBlockProgrammaticScroll(this, targetTop !== null && targetTop > getScrollTop(this) + 8, false)) return;
+      return origFn.apply(this, args);
+    };
+    if (typeof Element.prototype.scrollTo === "function") Element.prototype.scrollTo = wrapScrollTo(Element.prototype.scrollTo);
+    if (typeof Element.prototype.scroll === "function") Element.prototype.scroll = wrapScrollTo(Element.prototype.scroll);
+    const origScrollBy = Element.prototype.scrollBy;
+    if (typeof origScrollBy === "function") {
+      Element.prototype.scrollBy = function (...args) {
+        let dy = 0;
+        if (args.length >= 2 && typeof args[1] === "number") dy = args[1];
+        else if (args[0] && typeof args[0] === "object" && typeof args[0].top === "number") dy = args[0].top;
+        if (shouldBlockProgrammaticScroll(this, dy > 8, false)) return;
+        return origScrollBy.apply(this, args);
+      };
+    }
+  })();
+
+  let lastDarkRoute = location.href;
+  setInterval(function () {
+    scanPage();
+    if (window.__museDarkModeEnabled === true) {
+      if (location.href !== lastDarkRoute) {
+        lastDarkRoute = location.href;
+        window.__museApplyDarkTheme(true);
+      } else if (document.documentElement.getAttribute("data-muse-dark") === "1") {
+        tagDarkModeSurfaces();
+      }
+    }
+  }, 1600);
   setTimeout(scanPage, 600);
 })();

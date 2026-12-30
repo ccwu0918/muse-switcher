@@ -7,8 +7,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.9.9"
-    CURRENT_PROJECT_VERSION: "4"
+    MARKETING_VERSION: "1.9.13"
+    CURRENT_PROJECT_VERSION: "5"
     DEVELOPMENT_LANGUAGE: zh-Hant
 targets:
   MuseSwitcher:
@@ -25,6 +25,9 @@ targets:
           - io.github.ccwu0918.museswitcher.zhtw.patrol
         UIBackgroundModes:
           - fetch
+        # Downloaded files (Documents/Downloads) show up in the Files app.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
     settings:
       base:
         PRODUCT_NAME: MuseSwitcher

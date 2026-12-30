@@ -288,11 +288,13 @@ struct AppSettings: Codable, Equatable {
     var backgroundPatrol: Bool = false
     /// Imported Simplified-Chinese quick prompts have been converted once.
     var zhTWMigrated: Bool = false
+    /// Muse page theme: "system" | "light" | "dark" (same values as the Android app).
+    var darkMode: String = "system"
 
     enum CodingKeys: String, CodingKey {
         case maxWarmWebViews, desktopUserAgent, notificationsEnabled, quickPrompts, webDav
         case autoApproveEnabled, autoApprovePreferAlways, autoApproveAllTools
-        case patrolIntervalMinutes, backgroundPatrol, zhTWMigrated
+        case patrolIntervalMinutes, backgroundPatrol, zhTWMigrated, darkMode
     }
 
     init() {}
@@ -310,6 +312,8 @@ struct AppSettings: Codable, Equatable {
         patrolIntervalMinutes = c.value(.patrolIntervalMinutes, 0)
         backgroundPatrol = c.value(.backgroundPatrol, false)
         zhTWMigrated = c.value(.zhTWMigrated, false)
+        let mode: String = c.value(.darkMode, "system")
+        darkMode = ["system", "light", "dark"].contains(mode) ? mode : "system"
     }
 }
 

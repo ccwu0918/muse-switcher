@@ -8,6 +8,7 @@ on:
       - "ios/**"
       - "android/app/src/main/assets/muse_bridge.js"
       - "src/renderer/zh-tw-data.ts"
+      - "android/app/src/main/resources/zh_tw_table.json"
       - ".github/workflows/ios-build.yml"
   workflow_dispatch:
 
