@@ -189,10 +189,7 @@ extension DownloadCenter: WKDownloadDelegate {
 
     func downloadDidFinish(_ download: WKDownload) {
         guard let url = destinations.removeValue(forKey: ObjectIdentifier(download)) else { return }
-        var fileURL = url
-        var values = URLResourceValues()
-        values.fileProtection = .complete
-        try? fileURL.setResourceValues(values)
+        try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
         finished(url)
     }
 
