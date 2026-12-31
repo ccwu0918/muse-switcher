@@ -34,6 +34,7 @@ const api={
 };
 const check=(v,m)=>{if(!v)throw Error(m);};
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
+const until=async(test,message)=>{const end=performance.now()+5000;while(!test()){if(performance.now()>end)throw Error(message);await wait(15);}};
 const buttons=()=>[...document.querySelectorAll("button")];
 const byBtn=t=>buttons().find(x=>x.textContent===t);
 const choose=(s,value)=>{s.value=value;s.dispatchEvent(new Event("change",{bubbles:true}));};
@@ -46,7 +47,9 @@ function reference(){
  picker.dispatchEvent(new Event("change",{bubbles:true}));
 }
 const choice=op=>choose([...document.querySelectorAll("select")][1],op);
-const submit=async()=>{byBtn("建立任務並確認生成").click();await wait(50);};
+const idle=()=>until(()=>byBtn("建立任務並確認生成")&&!byBtn("建立任務並確認生成").disabled,"panel remained busy");
+const click=async text=>{const b=byBtn(text);check(b&&!b.disabled,"button not ready: "+text);b.click();await idle();};
+const submit=()=>click("建立任務並確認生成");
 const last=(kind)=>calls.filter(x=>x[0]===kind).at(-1)?.[1];
 try{
  const panel=createMediaPanel(api);
@@ -54,20 +57,20 @@ try{
   {id:"fixture-provider",name:"本機模擬",baseUrl:origin+"/v1",model:"fixture-model",authMode:"none",hasCredential:false},
   {id:"external",name:"不允許的外部供應商",baseUrl:"https://external.example/v1",model:"fixture",authMode:"none",hasCredential:false}
  ],z=>z);
- await wait(50);
+ await idle();
  check(calls.length===1&&calls[0][0]==="list","only metadata on mount");
  check(document.querySelector("select").options.length===1,"external provider filtered");
  prompt("本機文生圖");await submit();
  check(last("create").operation==="image.generate"&&last("submit").prompt==="本機文生圖","image form values");
  check(!("apiKey" in last("submit"))&&!("baseUrl" in last("submit")),"no raw auth or URL");
- byBtn("暫停查詢").click();await wait(30);check(document.body.innerText.includes("已暫停查詢"),"pause state");
- byBtn("恢復查詢").click();await wait(30);check(last("resume")==="fixture-1","resume");
- byBtn("查詢一次").click();await wait(30);check(last("poll")==="fixture-1"&&document.body.innerText.includes("文生圖 · 成功"),"poll completes");
- byBtn("系統預覽").click();await wait(30);
+ await click("暫停查詢");check(document.body.innerText.includes("已暫停查詢"),"pause state");
+ await click("恢復查詢");check(last("resume")==="fixture-1","resume");
+ await click("查詢一次");check(last("poll")==="fixture-1"&&document.body.innerText.includes("文生圖 · 成功"),"poll completes");
+ await click("系統預覽");
  check(last("preview")==="fixture-1"&&document.body.innerText.includes("已請求開啟系統媒體檢視器"),"preview result");
- byBtn("另存新檔").click();await wait(30);
+ await click("另存新檔");
  check(last("save")==="fixture-1"&&document.body.innerText.includes("已另存為新檔案"),"save result");
- byBtn("清除預覽暫存").click();await wait(30);
+ await click("清除預覽暫存");
  check(calls.filter(x=>x[0]==="clear").length===1&&document.body.innerText.includes("已清除預覽暫存"),"clear explicit cache");
  choice("image.edit");prompt("本機圖生圖");reference();await submit();
  check(last("create").operation==="image.edit"&&last("submit").references[0].base64==="iVBORw0KGgoA","edit file input encodes bytes");
@@ -84,14 +87,23 @@ try{
  document.body.dataset.test="PASS";
  document.body.dataset.cases="4-media-operations-pause-resume-poll-cancel-save-preview-cache";
 }catch(e){document.body.dataset.test="FAIL";document.body.dataset.error=String(e);}
+await fetch("/report",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({test:document.body.dataset.test,cases:document.body.dataset.cases,error:document.body.dataset.error})});
 `;
-let server;
+let server,proc;
 try{
  await build({entryPoints:["src/renderer/media-panel.ts"],outfile:join(dir,"panel.js"),bundle:true,format:"esm",platform:"browser",target:"chrome120",logLevel:"error"});
  await writeFile(join(dir,"index.html"),html);await writeFile(join(dir,"smoke.js"),harness);
  const css=await readFile("src/renderer/styles.css");await writeFile(join(dir,"styles.css"),css);
  const routes=new Map([["/","index.html"],["/panel.js","panel.js"],["/smoke.js","smoke.js"],["/styles.css","styles.css"]]);
+ let reportResolve,reportReject;
+ const report=new Promise((resolve,reject)=>{reportResolve=resolve;reportReject=reject;});
  server=createServer(async(req,res)=>{
+  if(req.url==="/report"&&req.method==="POST"){
+   let body="";for await(const chunk of req){body+=chunk;if(body.length>2048){res.writeHead(413);res.end();reportReject(Error("oversized browser report"));return;}}
+   try{const value=JSON.parse(body);res.writeHead(200);res.end("ok");reportResolve(value);}
+   catch{res.writeHead(400);res.end();reportReject(Error("invalid browser report"));}
+   return;
+  }
   const path=routes.get(req.url||"");
   if(!path){res.writeHead(404);res.end();return;}
   try{res.setHeader("Content-Type",path.endsWith(".js")?"text/javascript":path.endsWith(".css")?"text/css":"text/html; charset=utf-8");res.end(await readFile(join(dir,path)));}
@@ -99,16 +111,21 @@ try{
  });
  await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
  const port=server.address().port;
- const argv=["--headless","--no-sandbox","--disable-gpu","--disable-dev-shm-usage","--disable-background-networking","--disable-component-update","--disable-sync","--no-first-run","--no-default-browser-check","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1","--user-data-dir="+join(dir,"profile"),"--virtual-time-budget=10000","--dump-dom","http://127.0.0.1:"+port+"/"];
- const proc=spawn(browser,argv,{stdio:["ignore","pipe","pipe"]});
- let out="",err="";proc.stdout.on("data",x=>out+=x);proc.stderr.on("data",x=>err+=x);
- const timer=setTimeout(()=>proc.kill("SIGKILL"),45000);
- const code=await new Promise((resolve,reject)=>{proc.once("error",reject);proc.once("close",resolve);});clearTimeout(timer);
- assert.equal(code,0,err.slice(-1500));
- assert(out.includes('data-test="PASS"'),out.match(/data-error="[^"]*"/)?.[0]||out.slice(-1500));
- assert(out.includes('data-cases="4-media-operations-pause-resume-poll-cancel-save-preview-cache"'));
+ const argv=["--headless","--no-sandbox","--disable-gpu","--disable-dev-shm-usage","--disable-background-networking","--disable-component-update","--disable-sync","--no-first-run","--no-default-browser-check","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1","--user-data-dir="+join(dir,"profile"),"http://127.0.0.1:"+port+"/"];
+ proc=spawn(browser,argv,{stdio:["ignore","ignore","pipe"]});
+ let err="";proc.stderr.on("data",x=>{err=(err+x).slice(-4000);});
+ let timer;
+ try{
+  const result=await Promise.race([report,new Promise((_,reject)=>{
+    proc.once("error",reject);proc.once("close",code=>reject(Error("Chrome exited before report: "+code+" "+err)));
+    timer=setTimeout(()=>reject(Error("Browser report timed out: "+err)),45000);
+  })]);
+  assert.equal(result.test,"PASS",result.error||"browser smoke did not pass");
+  assert.equal(result.cases,"4-media-operations-pause-resume-poll-cancel-save-preview-cache");
+ }finally{clearTimeout(timer);}
  console.log("PASS Chromium real DOM: four operations, reference picker, pause/resume/poll, cancelled mock consent, save/preview/cache actions, no automatic submission");
 }finally{
- if(server)await new Promise(resolve=>server.close(resolve));
+ if(proc&&proc.exitCode===null&&proc.signalCode===null){const closed=new Promise(resolve=>proc.once("close",resolve));proc.kill("SIGKILL");await closed;}
+ if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
  await rm(dir,{force:true,recursive:true});
 }
