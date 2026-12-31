@@ -901,12 +901,17 @@ mod tests {
   // Exercise the actual Rust transport against an isolated, synthetic HTTP endpoint.
   // No external provider, account, or credentials are involved.
   async fn mock_compatible_turn(status: &str, response: &str) -> (Result<(String, crate::usage::ExternalApiUsage), String>, Value) {
+    mock_compatible_response(status, "text/event-stream", true, response).await
+  }
+
+  async fn mock_compatible_response(status: &str, content_type: &str, estimated: bool, response: &str) -> (Result<(String, crate::usage::ExternalApiUsage), String>, Value) {
     use tokio::io::AsyncWriteExt;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let body = response.as_bytes().to_vec();
+    let usage_header = if estimated { "X-Muse2api-Usage: estimated\r\n" } else { "" };
     let header = format!(
-      "HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\nX-Muse2api-Usage: estimated\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()
+      "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{usage_header}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()
     );
     let server = tokio::spawn(async move {
       let (mut socket, _) = listener.accept().await.unwrap();
@@ -983,6 +988,26 @@ mod tests {
       "200 OK", "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n"
     ).await;
     assert!(error.unwrap_err().contains("完成标记"));
+  }
+
+  #[tokio::test]
+  async fn validation_json_fallback_exact_and_estimated_usage() {
+    let body = r#"{"choices":[{"message":{"content":"繁體中文"}}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#;
+    let (result, request) = mock_compatible_response("200 OK", "application/json", false, body).await;
+    let (text, usage) = result.unwrap();
+    assert_eq!(text, "繁體中文");
+    assert_eq!(usage.total_tokens, 5);
+    assert!(usage.exact);
+    assert_eq!(request["model"], "fixture-model");
+    assert!(request.get("stream_options").is_none());
+    let (result, _) = mock_compatible_response("200 OK", "application/json", false,
+      r#"{"choices":[{"message":{"content":"a reply"}}]}"#).await;
+    let (_, usage) = result.unwrap();
+    assert!(!usage.exact);
+    assert!(usage.total_tokens > 0);
+    let (result, _) = mock_compatible_response("200 OK", "application/json", false,
+      r#"{"choices":[{"message":{"tool_calls":[{"id":"fixture"}],"content":"text"}}]}"#).await;
+    assert!(result.is_err());
   }
 
   #[test]
