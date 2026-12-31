@@ -1,6 +1,23 @@
 # Muse Switcher iOS 繁中版下載
 
-## 1.9.13（build 5）
+## 1.9.13（build 6）— 最新
+
+下載：[MuseSwitcher-zh-TW-1.9.13-build6-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.13-build6-unsigned.ipa)
+
+SHA-256：`2e09e19f186425c0afbec94e5d97e4b2b603f635df5eafe24b1e8d45b0c22747`
+
+修正：
+
+- **可以匯入 Mac 版 Muse Switcher 匯出的備份。** Mac 版的備份檔沒有 `version`、`cipher` 欄位，舊版 iOS 在檢查密碼之前就判定「格式無效」，所以不論密碼對錯結果都一樣。
+- **匯入、匯出、WebDAV 的結果改在設定頁內以對話框顯示，處理中會顯示進度。** 舊版的訊息畫在被設定頁蓋住的主畫面上，看起來像「輸入密碼後沒有任何反應」。
+- 錯誤訊息更清楚：不是備份檔、密碼錯誤分開說明。
+
+建置：ios 分支 commit 2c07510，[GitHub Actions 紀錄](https://github.com/ccwu0918/muse-switcher/actions/runs/52977150299)。用同一個 Apple ID 覆蓋安裝可保留資料。
+
+---
+
+
+## 1.9.13（build 5）— 舊版
 
 下載：[MuseSwitcher-zh-TW-1.9.13-build5-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.13-build5-unsigned.ipa)
 
