@@ -126,6 +126,7 @@ jobs:
               "POST /v1/images/generations swift-image": 1,
               "GET /v1/media/fixture.png": 2,
               "POST /v1/images/generations coord-image": 1,
+              "POST /v1/images/generations coord-host": 1,
               "POST /v1/images/edits coord-edit": 1,
               "GET /v1/images/tasks/edit-remote": 1,
               "POST /v1/images/tasks coord-async": 1,

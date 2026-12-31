@@ -2286,10 +2286,64 @@ impl AppManager {
     self.emit_snapshot(app).await
   }
 
-  /// Called exclusively by the validated manager WebView, not general dispatch.
-  pub(crate) async fn dispatch_local_media_metadata(&self, method: &str, args: &[Value]) -> Result<Value, String> {
+  /// Only the bundled manager WebView can call this experimental adapter.
+  /// Never route through general dispatch, Relay, MCP or a browser account view.
+  async fn local_media_provider(&self, id: &str) -> Result<crate::models::MuseCodeProviderRecord, String> {
+    self.inner.lock().await.store.muse_code_providers.iter().find(|p| p.id == id)
+      .cloned().ok_or_else(|| "configured media provider not found".into())
+  }
+
+  pub(crate) async fn dispatch_local_media(&self, method: &str, args: &[Value]) -> Result<Value, String> {
+    use crate::provider_media::{self as media, MediaBridgeDraft, MediaBridgeSubmit, MediaJobStore, NativeMediaTransport};
+    static SUBMIT_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     let root = { self.inner.lock().await.user_data_dir.join("provider-media-jobs") };
-    crate::provider_media::dispatch_media_metadata(&root, method, args).map_err(str::to_owned)
+    if !matches!(method, "mediaJobCreateDraft" | "mediaJobSubmit" | "mediaJobPoll") {
+      return media::dispatch_media_metadata(&root, method, args).map_err(str::to_owned);
+    }
+    let store = MediaJobStore::new(&root).map_err(str::to_owned)?;
+    match method {
+      "mediaJobCreateDraft" => {
+        let request: MediaBridgeDraft = media::bridge_arg(args).map_err(str::to_owned)?;
+        let p = self.local_media_provider(&request.provider_id).await?;
+        let client = NativeMediaTransport::new_local_provider(&p.id, &p.base_url, &p.auth_mode, &p.api_key).map_err(str::to_owned)?;
+        let draft = client.bridge_create_draft(&store, &request).map_err(str::to_owned)?;
+        serde_json::to_value(draft).map_err(|_| "cannot encode media draft".into())
+      }
+      "mediaJobSubmit" => {
+        let _permit = SUBMIT_GATE.try_acquire().map_err(|_| "another media submission is active".to_string())?;
+        let request: MediaBridgeSubmit = media::bridge_arg(args).map_err(str::to_owned)?;
+        let id = request.id.clone();
+        let draft = store.load(&id).map_err(str::to_owned)?;
+        let p = self.local_media_provider(&draft.provider_id).await?;
+        let client = NativeMediaTransport::new_local_provider(&p.id, &p.base_url, &p.auth_mode, &p.api_key).map_err(str::to_owned)?;
+        let (input, caps, summary) = client.bridge_prepare_submit(&store, request).map_err(str::to_owned)?;
+        // Native OS confirmation, not a renderer-provided boolean. Only explicit Yes proceeds.
+        let decision = rfd::AsyncMessageDialog::new()
+          .set_title("Muse Switcher — Allow media generation?")
+          .set_description(&summary)
+          .set_level(rfd::MessageLevel::Warning)
+          .set_buttons(rfd::MessageButtons::YesNo)
+          .show().await;
+        if decision != rfd::MessageDialogResult::Yes { return Err("media submission cancelled".into()); }
+        let fresh = self.local_media_provider(&draft.provider_id).await?;
+        if fresh.base_url != p.base_url || fresh.api_key != p.api_key || fresh.auth_mode != p.auth_mode ||
+            store.load(&id).map_err(str::to_owned)? != draft {
+          return Err("media provider or draft changed during confirmation".into());
+        }
+        // CAS is performed by the native coordinator exactly once, after consent.
+        let result = client.submit_job(&store, &id, &caps, &input).await.map_err(str::to_owned)?;
+        serde_json::to_value(result).map_err(|_| "cannot encode media outcome".into())
+      }
+      "mediaJobPoll" => {
+        let id = media::bridge_id(args).map_err(str::to_owned)?;
+        let job = store.load(id).map_err(str::to_owned)?;
+        let p = self.local_media_provider(&job.provider_id).await?;
+        let client = NativeMediaTransport::new_local_provider(&p.id, &p.base_url, &p.auth_mode, &p.api_key).map_err(str::to_owned)?;
+        let result = client.poll_job(&store, id).await.map_err(str::to_owned)?;
+        serde_json::to_value(result).map_err(|_| "cannot encode media outcome".into())
+      }
+      _ => Err("unsupported media method".into()),
+    }
   }
 
   pub async fn dispatch(

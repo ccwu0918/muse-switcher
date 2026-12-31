@@ -58,7 +58,7 @@ async fn muse_dispatch(
   if webview.label() != "manager" {
     return Err("仅主管理视图可调用本地桥接".into());
   }
-  // Reserved local-only media metadata namespace. Never forward these methods
+  // Reserved experimental local media namespace. Never forward these methods
   // into the shared dispatcher used by Relay/MCP.
   if method.starts_with("mediaJob") {
     let url = webview.url().map_err(|_| "cannot verify manager origin".to_string())?;
@@ -67,7 +67,7 @@ async fn muse_dispatch(
     if !bundled || url.username() != "" || url.password().is_some() || url.port().is_some() {
       return Err("media metadata requires bundled manager".into());
     }
-    return mgr.dispatch_local_media_metadata(&method, &args).await;
+    return mgr.dispatch_local_media(&method, &args).await;
   }
   mgr.dispatch(&app, &method, args).await
 }

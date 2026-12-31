@@ -536,3 +536,81 @@ func dispatchNativeMediaMetadata(root:URL,method:String,args:[Any]) throws -> An
   }
   return try JSONSerialization.jsonObject(with:encoder.encode(job))
 }
+
+// Experimental manager-only loopback adapter. Credentials are resolved by
+// AppController from the selected existing provider, never from bridge args.
+struct NativeMediaBridgeDraft: Decodable {
+  var providerId:String
+  var operation:String
+}
+struct NativeMediaBridgeReference:Decodable {var mime:String;var base64:String}
+struct NativeMediaBridgeSubmit:Decodable {
+  var id:String
+  var model:String
+  var prompt:String
+  var aspectRatio:String
+  var duration:Int?
+  var references:[NativeMediaBridgeReference]
+  var asyncImages:Bool
+  var videoContent:Bool
+  var idempotencyKey:Bool
+}
+func nativeMediaBridgeDraft(_ args:[Any]) throws -> NativeMediaBridgeDraft{
+  guard args.count==1,let obj=args[0] as? [String:Any],Set(obj.keys)==Set(["providerId","operation"])
+  else{throw MediaNativeError("invalid media arguments")}
+  return try JSONDecoder().decode(NativeMediaBridgeDraft.self,from:JSONSerialization.data(withJSONObject:obj))
+}
+func nativeMediaBridgeSubmit(_ args:[Any]) throws -> NativeMediaBridgeSubmit{
+  let fields=Set(["id","model","prompt","aspectRatio","duration","references","asyncImages","videoContent","idempotencyKey"])
+  let required=fields.subtracting(["duration"])
+  guard args.count==1,let obj=args[0] as? [String:Any],Set(obj.keys).isSubset(of:fields),required.isSubset(of:Set(obj.keys)),
+    let refs=obj["references"] as? [[String:Any]],refs.count<=4,refs.allSatisfy({Set($0.keys)==Set(["mime","base64"])})
+  else{throw MediaNativeError("invalid media arguments")}
+  return try JSONDecoder().decode(NativeMediaBridgeSubmit.self,from:JSONSerialization.data(withJSONObject:obj))
+}
+func nativeMediaBridgeId(_ args:[Any]) throws -> String{
+  guard args.count==1,let id=args[0] as? String,mediaId(id) else{throw MediaNativeError("invalid media job identity")}
+  return id
+}
+extension NativeMediaTransport{
+  static func localProvider(id:String,base:String,auth:String,key:String) throws -> NativeMediaTransport{
+    let canonical=try mediaOrigin(base)
+    guard canonical.hasPrefix("http://") else{throw MediaNativeError("desktop media preview requires numeric HTTP loopback provider")}
+    let credential:String?
+    switch auth{
+    case "none":credential=nil
+    case "bearer" where !key.isEmpty:credential=key
+    default:throw MediaNativeError("local media provider requires explicit authentication configuration")
+    }
+    return try NativeMediaTransport(providerId:id,base:canonical,key:credential)
+  }
+  func bridgeCreateDraft(store:NativeMediaJobStore,args:NativeMediaBridgeDraft) throws -> NativeMediaJob{
+    guard args.providerId==providerId else{throw MediaNativeError("provider binding changed")}
+    return try createDraft(store:store,operation:args.operation,caps:NativeMediaCapabilities(enabled:[args.operation]))
+  }
+  func bridgePrepareSubmit(store:NativeMediaJobStore,args:NativeMediaBridgeSubmit) throws -> (NativeMediaInput,NativeMediaCapabilities,String){
+    let job=try store.load(args.id)
+    guard job.providerId==providerId,job.providerOrigin==origin,job.state=="draft" else{throw MediaNativeError("invalid or stale media draft")}
+    guard !args.model.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0) || [0x061c,0x200e,0x200f].contains($0.value) || (0x202a...0x202e).contains($0.value) || (0x2066...0x2069).contains($0.value)})
+    else{throw MediaNativeError("invalid model name")}
+    guard !(mediaVideo(job.operation)&&args.asyncImages),!(!mediaVideo(job.operation)&&args.videoContent)
+    else{throw MediaNativeError("capability does not match media operation")}
+    var refs:[NativeMediaReference]=[];var total=0
+    guard args.references.count<=4 else{throw MediaNativeError("too many image references")}
+    for ref in args.references {
+      guard ref.base64.utf8.count<=((8*mediaMiB+2)/3)*4,let bytes=Data(base64Encoded:ref.base64)
+      else{throw MediaNativeError("invalid reference encoding or size")}
+      total+=bytes.count
+      guard total<=16*mediaMiB else{throw MediaNativeError("reference size limit")}
+      refs.append(NativeMediaReference(mime:ref.mime,bytes:bytes))
+    }
+    let input=NativeMediaInput(model:args.model,prompt:args.prompt,aspectRatio:args.aspectRatio,duration:args.duration,references:refs)
+    let caps=NativeMediaCapabilities(enabled:[job.operation],asyncImages:args.asyncImages,videoContent:args.videoContent,idempotencyKey:args.idempotencyKey)
+    let req=try mediaInputRequest(job,caps,input)
+    var begun=job;begun.state="submitting"
+    _=try binding(begun,req)
+    let duration=input.duration.map{"\($0)s"} ?? "-"
+    let summary="Provider: \(job.providerId)\nEndpoint: \(origin)\nOperation: \(job.operation)\nModel: \(input.model.trimmingCharacters(in:.whitespacesAndNewlines))\nAspect: \(input.aspectRatio)\nDuration: \(duration)\nPrompt: \(input.prompt.utf8.count) UTF-8 bytes\nReference images: \(input.references.count)\nAsync images: \(caps.asyncImages) · Video content: \(caps.videoContent) · Idempotency header: \(caps.idempotencyKey)\n\nAllow one generation submission? A local gateway may forward data to an external service or incur charges. No automatic resubmission."
+    return (input,caps,summary)
+  }
+}

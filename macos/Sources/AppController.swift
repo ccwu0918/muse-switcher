@@ -549,6 +549,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private var statusItem: NSStatusItem?
 
   private let userDataDir: URL
+  private var mediaConfirmationInProgress = false
   private let storeUrl: URL
   private let skillsDir: URL
   private var store: MuseStoreFile
@@ -2504,13 +2505,70 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       // Do not expose it through the general local/remote dispatcher.
       if method.hasPrefix("mediaJob") {
         guard body["args"] is [Any] else { throw AppError("Invalid media metadata arguments") }
-        let root = userDataDir.appendingPathComponent("provider-media-jobs", isDirectory: true)
-        return (try dispatchNativeMediaMetadata(root: root, method: method, args: args), nil)
+        return (try await dispatchLocalMedia(method: method, args: args), nil)
       }
       let result = try await dispatch(method: method, args: args)
       return (result, nil)
     } catch {
       return (nil, error.localizedDescription)
+    }
+  }
+
+  // Native approval only, with the configured loopback provider rechecked after
+  // the sheet. None of these methods are exposed by general dispatch.
+  private func localMediaProvider(_ id:String) throws -> MuseCodeProviderRecord {
+    guard let p=store.museCodeProviders.first(where:{$0.id==id}) else {throw AppError("configured media provider not found")}
+    return p
+  }
+
+  private func confirmMediaSubmit(_ summary:String) async -> Bool {
+    guard let win=window,win.isVisible,win.attachedSheet==nil else{return false}
+    let alert=NSAlert()
+    alert.messageText="Muse Switcher — Allow media generation?"
+    alert.informativeText=summary
+    alert.alertStyle = .warning
+    alert.addButton(withTitle:"Cancel")
+    alert.addButton(withTitle:"Allow once")
+    return await withCheckedContinuation { continuation in
+      alert.beginSheetModal(for:win) { result in
+        continuation.resume(returning:result == .alertSecondButtonReturn)
+      }
+    }
+  }
+
+  private func dispatchLocalMedia(method:String,args:[Any]) async throws -> Any {
+    let root=userDataDir.appendingPathComponent("provider-media-jobs",isDirectory:true)
+    guard ["mediaJobCreateDraft","mediaJobSubmit","mediaJobPoll"].contains(method) else {
+      return try dispatchNativeMediaMetadata(root:root,method:method,args:args)
+    }
+    let jobs=try NativeMediaJobStore(root:root)
+    switch method {
+    case "mediaJobCreateDraft":
+      let request=try nativeMediaBridgeDraft(args)
+      let p=try localMediaProvider(request.providerId)
+      let client=try NativeMediaTransport.localProvider(id:p.id,base:p.baseUrl,auth:p.authMode,key:p.apiKey)
+      return try toJsonObj(client.bridgeCreateDraft(store:jobs,args:request))
+    case "mediaJobSubmit":
+      guard !mediaConfirmationInProgress else{throw AppError("another media submission is active")}
+      mediaConfirmationInProgress=true
+      defer{mediaConfirmationInProgress=false}
+      let request=try nativeMediaBridgeSubmit(args)
+      let draft=try jobs.load(request.id)
+      let p=try localMediaProvider(draft.providerId)
+      let client=try NativeMediaTransport.localProvider(id:p.id,base:p.baseUrl,auth:p.authMode,key:p.apiKey)
+      let (input,caps,summary)=try client.bridgePrepareSubmit(store:jobs,args:request)
+      guard await confirmMediaSubmit(summary) else{throw AppError("media submission cancelled")}
+      let fresh=try localMediaProvider(draft.providerId)
+      guard fresh.baseUrl==p.baseUrl,fresh.apiKey==p.apiKey,fresh.authMode==p.authMode,try jobs.load(request.id)==draft
+      else{throw AppError("media provider or draft changed during confirmation")}
+      return try toJsonObj(await client.submitJob(store:jobs,id:request.id,caps:caps,input:input))
+    case "mediaJobPoll":
+      let id=try nativeMediaBridgeId(args)
+      let job=try jobs.load(id)
+      let p=try localMediaProvider(job.providerId)
+      let client=try NativeMediaTransport.localProvider(id:p.id,base:p.baseUrl,auth:p.authMode,key:p.apiKey)
+      return try toJsonObj(await client.pollJob(store:jobs,id:id))
+    default:throw AppError("unsupported media method")
     }
   }
 

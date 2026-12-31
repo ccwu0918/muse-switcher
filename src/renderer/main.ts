@@ -148,7 +148,8 @@ import type {
   SkillScope,
 } from "../shared/types";
 import type { MuseDesktopApi } from "./bridge";
-import { createNativeMuseApi } from "./bridge";
+import { createNativeMuseApi, createNativeMediaJobApi } from "./bridge";
+import { createMediaPanel } from "./media-panel";
 import {
   buildAuditCapabilitiesPrompt,
   buildBatchImportCapabilitiesPrompt,
@@ -168,6 +169,7 @@ import { translateZhPromptToTw } from "../shared/zh-tw";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 
 const api: MuseDesktopApi = createNativeMuseApi();
+const mediaPanel = createMediaPanel(createNativeMediaJobApi());
 let snapshot: ManagerSnapshot | null = null;
 // Session only: never saved in a provider record, backup, or usage ledger.
 const manualModelProbes = new Map<string, { revision: number; probe: ProviderModelProbe }>();
@@ -1451,7 +1453,7 @@ let museLinkDetectCache: MuseLinkDetectResult | null = null;
 let museLinkDetectLoaded = false;
 let warmupInProgress = false;
 let museLinkSelectedAccountId = "";
-let museCodeSubTab: "cli" | "automation" = "cli";
+let museCodeSubTab: "cli" | "automation" | "media" = "cli";
 const accordionOverrides = new Map<string, boolean>();
 function isAccordionOpen(id: string, defaultOpen: boolean = false): boolean {
   return accordionOverrides.has(id) ? Boolean(accordionOverrides.get(id)) : defaultOpen;
@@ -4640,6 +4642,7 @@ function renderMuseCodeStage(): string {
           <div class="mc-subtabs" role="tablist">
             <button type="button" role="tab" aria-selected="${museCodeSubTab === "cli" ? "true" : "false"}" class="mc-subtab-btn ${museCodeSubTab === "cli" ? "active" : ""}" data-mc-subtab="cli">${ICO.terminal}<span>${bi("终端模型热切（Muse Code）", "CLI Model Switcher")}</span></button>
             <button type="button" role="tab" aria-selected="${museCodeSubTab === "automation" ? "true" : "false"}" class="mc-subtab-btn ${museCodeSubTab === "automation" ? "active" : ""}" data-mc-subtab="automation">${ICO.zap}<span>${bi("外部连接与自动化（MCP / 桥接 / MuseLink）", "MCP Gateway & Automation")}</span></button>
+            <button type="button" role="tab" aria-selected="${museCodeSubTab === "media" ? "true" : "false"}" class="mc-subtab-btn ${museCodeSubTab === "media" ? "active" : ""}" data-mc-subtab="media"><span>${bi("多媒体任务（本机测试）", "Media jobs (local preview)")}</span></button>
           </div>
           <div class="mc-subtab-pane" style="${museCodeSubTab === "cli" ? "" : "display:none"}">
             ${onboardingStrip}
@@ -4710,6 +4713,7 @@ function renderMuseCodeStage(): string {
           </div>
           </div>
 
+          ${museCodeSubTab === "media" ? '<div id="native-media-panel"></div>' : ""}
           <div class="mc-subtab-pane" style="${museCodeSubTab === "automation" ? "" : "display:none"}">
           <div class="card mc-status-card ui-accordion ${isAccordionOpen("auto-mcp", true) ? "open" : ""}" data-accordion-box="auto-mcp" style="margin-top:0">
             <button type="button" class="ui-acc-head" data-accordion-toggle="auto-mcp" aria-expanded="${isAccordionOpen("auto-mcp", true) ? "true" : "false"}">
@@ -12270,6 +12274,11 @@ function bindEvents(): void {
 
   // ---- Muse Code Stage & Modal Events ----
   if (snapshot?.activeSection === "muse_code") {
+    const mediaRoot = document.getElementById("native-media-panel");
+    if (mediaRoot) mediaPanel.mount(mediaRoot, (snapshot.museCodeProviders || []).map(p => ({
+      id: p.id, name: p.name, baseUrl: p.baseUrl, model: p.model, authMode: p.authMode,
+      hasCredential: Boolean(p.apiKey.trim()),
+    })), bi);
     void ensureMcpGatewayStatus();
     void ensureMuseLinkStatus();
     const triggerWarmupAll = () => {
@@ -12321,7 +12330,7 @@ function bindEvents(): void {
     });
     document.querySelectorAll<HTMLElement>("[data-mc-subtab]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const next = btn.dataset.mcSubtab === "automation" ? "automation" : "cli";
+        const next = btn.dataset.mcSubtab === "automation" ? "automation" : btn.dataset.mcSubtab === "media" ? "media" : "cli";
         if (museCodeSubTab !== next) {
           museCodeSubTab = next;
           lastAnimatedSection = null;

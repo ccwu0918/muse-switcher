@@ -153,6 +153,26 @@ private func rejectingAsync<T>(_ work: () async throws -> T) async -> Bool {
     try requireMedia(rejecting{try dispatchNativeMediaMetadata(root:root,method:"mediaJobGet",args:["../bad"])},"unsafe id refused")
     try requireMedia(rejecting{try dispatchNativeMediaMetadata(root:root,method:"mediaJobList",args:[asyncImage.id])},"unexpected arguments refused")
     print("PASS Swift typed manager metadata router")
+    try requireMedia(rejecting{try NativeMediaTransport.localProvider(id:"fixture-provider",base:"https://external.example/v1",auth:"none",key:"")},"external provider blocked")
+    try requireMedia(rejecting{try NativeMediaTransport.localProvider(id:"fixture-provider",base:base,auth:"bearer",key:"")},"missing configured key blocked")
+    try requireMedia(rejecting{try nativeMediaBridgeDraft([["providerId":"fixture-provider","operation":"image.generate","baseUrl":base]])},"renderer URL refused")
+    let local=try NativeMediaTransport.localProvider(id:"fixture-provider",base:base,auth:"bearer",key:"fixture-not-a-real-key")
+    let nativeDraft=try local.bridgeCreateDraft(store:store,args:nativeMediaBridgeDraft([["providerId":"fixture-provider","operation":"image.generate"]]))
+    try requireMedia(nativeDraft.state=="draft" && nativeDraft.providerOrigin==base,"local draft provider binding")
+    var hostDraft=draft("coord-host","image.generate");hostDraft.providerOrigin=base;try store.create(hostDraft)
+    let submitArgs:[String:Any]=["id":hostDraft.id,"model":"fixture","prompt":"local fixture","aspectRatio":"16:9","references":[],"asyncImages":false,"videoContent":false,"idempotencyKey":true]
+    var badArgs=submitArgs;badArgs["apiKey"]="bad"
+    try requireMedia(rejecting{try nativeMediaBridgeSubmit([badArgs])},"raw credential field refused")
+    badArgs=submitArgs;badArgs["videoContent"]=true
+    try requireMedia(rejecting{try local.bridgePrepareSubmit(store:store,args:nativeMediaBridgeSubmit([badArgs]))},"wrong capability refused")
+    let prepared=try local.bridgePrepareSubmit(store:store,args:nativeMediaBridgeSubmit([submitArgs]))
+    let prior=try store.load(hostDraft.id)
+    try requireMedia(prior==hostDraft && prepared.2.contains("one generation submission"),"preflight no write or request")
+    // Isolated native fixture models an approved action; no UI dialog automation.
+    let hostResult=try await local.submitJob(store:store,id:hostDraft.id,caps:prepared.1,input:prepared.0)
+    try requireMedia(hostResult.job.state=="succeeded","configured loopback submission")
+    try requireMedia(rejecting{try local.bridgePrepareSubmit(store:store,args:nativeMediaBridgeSubmit([submitArgs]))},"cannot replay approved job")
+    print("PASS Swift local configured provider, strict arguments, preflight and single fixture POST")
     print("PASS Swift media native smoke")
   }
 }

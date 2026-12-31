@@ -538,6 +538,93 @@ impl NativeMediaTransport {
 }
 
 
+// Experimental desktop adapter: configured numeric HTTP loopback only.
+// No raw URL, key, method, remote ID or paths from the renderer.
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub(crate) struct MediaBridgeDraft {
+    pub provider_id:String,
+    pub operation:String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub(crate) struct MediaBridgeReference {mime:String,base64:String}
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub(crate) struct MediaBridgeSubmit {
+    pub id:String,
+    model:String,
+    prompt:String,
+    aspect_ratio:String,
+    duration:Option<u32>,
+    references:Vec<MediaBridgeReference>,
+    async_images:bool,
+    video_content:bool,
+    idempotency_key:bool,
+}
+pub(crate) fn bridge_arg<T:serde::de::DeserializeOwned>(args:&[serde_json::Value])->MediaResult<T>{
+    let [arg]=args else{return Err("invalid media arguments");};
+    if !arg.is_object(){return Err("invalid media arguments");}
+    serde_json::from_value(arg.clone()).map_err(|_|"invalid media arguments")
+}
+pub(crate) fn bridge_id(args:&[serde_json::Value])->MediaResult<&str>{
+    let [arg]=args else{return Err("invalid media arguments");};
+    arg.as_str().filter(|s|safe_id(s)).ok_or("invalid media job identity")
+}
+fn reasonable_model(s:&str)->bool{
+    !s.chars().any(|c|c.is_control()||matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+}
+impl NativeMediaTransport{
+    /// The existing configured provider record alone determines the credential.
+    /// No environment-key fallback, no current account session, no external HTTP.
+    pub(crate) fn new_local_provider(id:&str,base:&str,auth:&str,key:&str)->MediaResult<Self>{
+        let canonical=origin(base)?;
+        if !canonical.starts_with("http://"){return Err("desktop media preview requires numeric HTTP loopback provider");}
+        let key=match auth{
+            "none"=>None,
+            "bearer" if !key.is_empty()=>Some(key),
+            _=>return Err("local media provider requires explicit authentication configuration"),
+        };
+        Self::new(id,&canonical,key)
+    }
+    pub(crate) fn bridge_create_draft(&self,store:&MediaJobStore,args:&MediaBridgeDraft)->MediaResult<MediaJobRecord>{
+        if args.provider_id!=self.provider_id{return Err("provider binding changed");}
+        let caps=MediaCapabilities{enabled:vec![args.operation.clone()],..Default::default()};
+        self.create_draft(store,&args.operation,&caps)
+    }
+    /// Preflight before asking for native consent. Never makes a network request.
+    pub(crate) fn bridge_prepare_submit(&self,store:&MediaJobStore,args:MediaBridgeSubmit)->MediaResult<(MediaInput,MediaCapabilities,String)>{
+        use base64::{Engine as _,engine::general_purpose::STANDARD};
+        let job=store.load(&args.id)?;
+        if job.provider_id!=self.provider_id||job.provider_origin.as_deref()!=Some(self.origin.as_str())||job.state!="draft"{
+            return Err("invalid or stale media draft");
+        }
+        if !reasonable_model(&args.model){return Err("invalid model name");}
+        if (is_video(&job.operation)&&args.async_images)||(!is_video(&job.operation)&&args.video_content){
+            return Err("capability does not match media operation");
+        }
+        let mut refs=Vec::new();let mut total=0usize;
+        if args.references.len()>4{return Err("too many image references");}
+        for r in args.references{
+            if r.base64.len()>((8*MIB+2)/3)*4{return Err("image reference too large");}
+            let bytes=STANDARD.decode(r.base64).map_err(|_|"invalid reference encoding")?;
+            total=total.checked_add(bytes.len()).ok_or("reference size limit")?;
+            if total>16*MIB{return Err("reference size limit");}
+            refs.push(MediaReference{mime:r.mime,bytes});
+        }
+        let input=MediaInput{model:args.model,prompt:args.prompt,aspect_ratio:args.aspect_ratio,duration:args.duration,references:refs};
+        let caps=MediaCapabilities{enabled:vec![job.operation.clone()],async_images:args.async_images,
+            video_content:args.video_content,idempotency_key:args.idempotency_key};
+        let request=media_input_request(&job,&caps,&input)?;
+        let mut begun=job.clone();begun.state="submitting".into();
+        self.check_binding(&begun,&request)?;
+        let summary=format!("Provider: {}\nEndpoint: {}\nOperation: {}\nModel: {}\nAspect: {}\nDuration: {}\nPrompt: {} UTF-8 bytes\nReference images: {}\nAsync images: {} · Video content: {} · Idempotency header: {}\n\nAllow one generation submission? A local gateway may forward data to an external service or incur charges. No automatic resubmission.",
+            job.provider_id,self.origin,job.operation,input.model.trim(),input.aspect_ratio,input.duration.map(|d|format!("{d}s")).unwrap_or_else(||"-".into()),
+            input.prompt.len(),input.references.len(),caps.async_images,caps.video_content,caps.idempotency_key);
+        Ok((input,caps,summary))
+    }
+}
+
 // Manager-only metadata bridge; no URLs, keys, raw request bodies or network.
 // The general Relay/MCP dispatch must never call this function.
 pub(crate) fn dispatch_media_metadata(root:&Path,method:&str,args:&[serde_json::Value])->MediaResult<serde_json::Value>{
@@ -793,6 +880,55 @@ mod tests {
         for (method,bad_args) in [("mediaJobGet",vec![serde_json::json!("../bad")]),("mediaJobList",vec![id.clone()]),("mediaJobSubmit",args.clone()),("mediaJobResume",vec![id.clone(),serde_json::json!(true)])]{
             assert!(dispatch_media_metadata(&dir.0,method,&bad_args).is_err());
         }
+    }
+
+    fn bridge_submit_payload(id:&str)->serde_json::Value{
+        serde_json::json!({"id":id,"model":"fixture","prompt":"local fixture","aspectRatio":"16:9","references":[],"asyncImages":false,"videoContent":false,"idempotencyKey":true})
+    }
+    #[test]
+    fn desktop_adapter_rejects_external_provider_and_untrusted_fields(){
+        for base in ["https://provider.example/v1","http://localhost:8000/v1","http://192.168.1.10/v1","http://127.0.0.1:8000/v1?key=secret","http://user:pass@127.0.0.1:8000/v1"]{
+            assert!(NativeMediaTransport::new_local_provider("fixture-provider",base,"none","").is_err());
+        }
+        assert!(NativeMediaTransport::new_local_provider("fixture-provider","http://127.0.0.1:8000/v1","bearer","").is_err());
+        assert!(NativeMediaTransport::new_local_provider("fixture-provider","http://127.0.0.1:8000/v1","other","").is_err());
+        assert!(bridge_arg::<MediaBridgeDraft>(&[serde_json::json!({"providerId":"fixture-provider","operation":"image.generate","baseUrl":"http://127.0.0.1:1"})]).is_err());
+        let mut bad=bridge_submit_payload("fixture-job");bad["apiKey"]=serde_json::json!("not a key");
+        assert!(bridge_arg::<MediaBridgeSubmit>(&[bad]).is_err());
+        assert!(bridge_id(&[serde_json::json!("../bad")]).is_err());
+    }
+    #[test]
+    fn desktop_adapter_preflight_is_non_network_and_checks_binding(){
+        let dir=Temp::new();let store=MediaJobStore::new(&dir.0).unwrap();
+        let local=NativeMediaTransport::new_local_provider("fixture-provider","http://127.0.0.1:1/v1","none","").unwrap();
+        let d=local.bridge_create_draft(&store,&MediaBridgeDraft{provider_id:"fixture-provider".into(),operation:"image.generate".into()}).unwrap();
+        let wrong=NativeMediaTransport::new_local_provider("fixture-provider","http://127.0.0.1:2/v1","none","").unwrap();
+        assert!(wrong.bridge_prepare_submit(&store,bridge_arg(&[bridge_submit_payload(&d.id)]).unwrap()).is_err());
+        let mut payload=bridge_submit_payload(&d.id);payload["references"]=serde_json::json!([{"mime":"image/png","base64":"%%%"}]);
+        assert!(local.bridge_prepare_submit(&store,bridge_arg(&[payload]).unwrap()).is_err());
+        let mut payload=bridge_submit_payload(&d.id);payload["videoContent"]=serde_json::json!(true);
+        assert!(local.bridge_prepare_submit(&store,bridge_arg(&[payload]).unwrap()).is_err());
+        let (_,_,summary)=local.bridge_prepare_submit(&store,bridge_arg(&[bridge_submit_payload(&d.id)]).unwrap()).unwrap();
+        assert!(summary.contains("http://127.0.0.1:1")&&summary.contains("one generation submission"));
+        // Cancellation simply does not call submit_job; preflight has not written or sent anything.
+        assert_eq!(store.load(&d.id).unwrap(),d);
+    }
+    #[tokio::test]
+    async fn desktop_adapter_fixture_submit_uses_configured_auth_and_one_post(){
+        let body=br#"{"data":[{"url":"/v1/media/fixture.png"}]}"#.to_vec();
+        let (base,server)=fixture("200 OK",&format!("Content-Type: application/json\r\nContent-Length: {}\r\n",body.len()),body);
+        let dir=Temp::new();let store=MediaJobStore::new(&dir.0).unwrap();
+        let local=NativeMediaTransport::new_local_provider("fixture-provider",&base,"bearer","fixture-not-a-real-key").unwrap();
+        let d=local.bridge_create_draft(&store,&MediaBridgeDraft{provider_id:"fixture-provider".into(),operation:"image.generate".into()}).unwrap();
+        let (input,caps,_)=local.bridge_prepare_submit(&store,bridge_arg(&[bridge_submit_payload(&d.id)]).unwrap()).unwrap();
+        // This is an isolated native adapter fixture, not a real OS confirmation.
+        let result=local.submit_job(&store,&d.id,&caps,&input).await.unwrap();
+        assert_eq!(result.job.state,"succeeded");
+        assert!(local.bridge_prepare_submit(&store,bridge_arg(&[bridge_submit_payload(&d.id)]).unwrap()).is_err());
+        let wire=server.join().unwrap().to_ascii_lowercase();
+        assert!(wire.starts_with("post /v1/images/generations "));
+        assert!(wire.contains("authorization: bearer fixture-not-a-real-key"));
+        assert!(!wire.contains("\r\ncookie:"));
     }
 
 }

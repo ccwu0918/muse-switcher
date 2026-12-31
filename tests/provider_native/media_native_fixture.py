@@ -79,7 +79,7 @@ class Handler(BaseHTTPRequestHandler):
             assert mime=="application/json"
             payload=json.loads(raw)
             assert payload["model"]=="fixture" and payload["prompt"]=="local fixture"
-            if key=="coord-image":
+            if key in ("coord-image","coord-host"):
                 assert self.path=="/v1/images/generations" and payload["size"]=="16:9" and payload["response_format"]=="url"
                 data={"data":[{"url":"/v1/media/fixture.png"}]}
             elif key=="coord-async":
