@@ -2286,6 +2286,12 @@ impl AppManager {
     self.emit_snapshot(app).await
   }
 
+  /// Called exclusively by the validated manager WebView, not general dispatch.
+  pub(crate) async fn dispatch_local_media_metadata(&self, method: &str, args: &[Value]) -> Result<Value, String> {
+    let root = { self.inner.lock().await.user_data_dir.join("provider-media-jobs") };
+    crate::provider_media::dispatch_media_metadata(&root, method, args).map_err(str::to_owned)
+  }
+
   pub async fn dispatch(
     self: &Arc<Self>,
     app: &AppHandle,

@@ -320,6 +320,242 @@ impl NativeMediaTransport {
     }
 }
 
+// Typed, local-only coordinator. The application must supply capabilities and
+// credentials from explicitly approved configuration, not arbitrary RPC values.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MediaCapabilities {
+    pub enabled: Vec<String>,
+    pub async_images: bool,
+    pub video_content: bool,
+    pub idempotency_key: bool,
+}
+pub(crate) struct MediaReference { pub mime: String, pub bytes: Vec<u8> }
+pub(crate) struct MediaInput {
+    pub model: String,
+    pub prompt: String,
+    pub aspect_ratio: String,
+    pub duration: Option<u32>,
+    pub references: Vec<MediaReference>,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all="camelCase")]
+pub(crate) struct MediaOutcome {
+    pub job: MediaJobRecord,
+    pub status: Option<u16>,
+    pub retry_after_seconds: Option<u32>,
+    pub error: Option<&'static str>,
+}
+impl MediaOutcome {
+    fn new(job:MediaJobRecord,response:Option<&MediaResponse>,error:Option<&'static str>)->Self{
+        Self{job,status:response.map(|r|r.status),retry_after_seconds:response.and_then(|r|r.retry_after.as_deref())
+            .filter(|s|!s.is_empty()&&s.bytes().all(|b|b.is_ascii_digit())).and_then(|s|s.parse().ok()),error}
+    }
+}
+fn media_input_request(job:&MediaJobRecord,caps:&MediaCapabilities,input:&MediaInput)->MediaResult<MediaRequest>{
+    use base64::{Engine as _,engine::general_purpose::STANDARD};
+    use serde_json::json;
+    if job.state!="draft" || !caps.enabled.contains(&job.operation) {return Err("media capability not approved");}
+    if input.model.trim().is_empty() || input.model.len()>128 || input.prompt.trim().is_empty() || input.prompt.len()>16_384 ||
+        !["21:9","16:9","4:3","1:1","3:4","9:16"].contains(&input.aspect_ratio.as_str()) {return Err("invalid media input");}
+    let count=input.references.len();
+    let valid_count=match job.operation.as_str(){"image.edit"=>(1..=4).contains(&count),"video.first_frame"=>count==1,_=>count==0};
+    if !valid_count{
+        return Err("invalid reference count");
+    }
+    let mut total=0;
+    for reference in &input.references{
+        if reference.bytes.len()>8*MIB || !valid_mime(ResponseKind::Image,&reference.mime) || !valid_signature(&reference.mime,&reference.bytes){
+            return Err("invalid image reference");
+        }
+        total+=reference.bytes.len();
+    }
+    if total>16*MIB{return Err("reference size limit");}
+    if is_video(&job.operation) {
+        if !input.duration.is_some_and(|d|(4..=30).contains(&d)){return Err("invalid video duration");}
+    } else if input.duration.is_some(){return Err("unexpected duration");}
+    let (path,content_type,body)=if job.operation=="image.edit"{
+        let boundary=format!("MuseMedia{}",uuid::Uuid::new_v4().simple());
+        // Reject even the astronomically unlikely multipart delimiter collision.
+        let marker=format!("--{boundary}");
+        if input.prompt.contains(&marker)||input.model.contains(&marker)||input.references.iter().any(|r|r.bytes.windows(marker.len()).any(|w|w==marker.as_bytes())){
+            return Err("multipart delimiter collision");
+        }
+        let mut body=Vec::new();
+        let mut field=|name:&str,value:&str|body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
+        field("model",input.model.trim());field("prompt",&input.prompt);field("size",&input.aspect_ratio);field("response_format","url");
+        if caps.async_images{field("async","true");}
+        for (i,r) in input.references.iter().enumerate(){
+            let ext=match r.mime.as_str(){"image/png"=>"png","image/jpeg"=>"jpg",_=>"webp"};
+            body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"reference-{}.{ext}\"\r\nContent-Type: {}\r\n\r\n",i+1,r.mime).as_bytes());
+            body.extend_from_slice(&r.bytes);body.extend_from_slice(b"\r\n");
+        }
+        body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+        ("/v1/images/edits",format!("multipart/form-data; boundary={boundary}"),body)
+    }else{
+        let mut data=json!({"model":input.model.trim(),"prompt":input.prompt});
+        let path=if is_video(&job.operation){
+            data["duration"]=json!(input.duration);data["aspect_ratio"]=json!(input.aspect_ratio);
+            if job.operation=="video.first_frame"{
+                let r=&input.references[0];
+                data["images"]=json!([{"url":format!("data:{};base64,{}",r.mime,STANDARD.encode(&r.bytes))}]);
+            }
+            "/v1/videos"
+        }else{
+            data["size"]=json!(input.aspect_ratio);data["response_format"]=json!("url");
+            if caps.async_images{"/v1/images/tasks"}else{"/v1/images/generations"}
+        };
+        (path,"application/json".into(),serde_json::to_vec(&data).map_err(|_|"cannot encode media input")?)
+    };
+    Ok(MediaRequest{method:"POST".into(),path:path.into(),content_type:Some(content_type),body,
+        idempotency_key:caps.idempotency_key.then(||job.id.clone())})
+}
+fn get_media_request(path:&str)->MediaRequest{
+    MediaRequest{method:"GET".into(),path:path.into(),content_type:None,body:vec![],idempotency_key:None}
+}
+fn media_result_path(job:&MediaJobRecord,payload:&serde_json::Value)->Option<String>{
+    let raw=payload.get("url").and_then(|v|v.as_str())
+        .or_else(||payload.pointer("/result/url").and_then(|v|v.as_str()))
+        .or_else(||payload.pointer("/data/0/url").and_then(|v|v.as_str()))?;
+    // Do not normalize escapes, dot segments, query strings, or foreign origins.
+    let path=if raw.starts_with('/') { raw }else{raw.strip_prefix(job.provider_origin.as_deref()?)?};
+    safe_asset(path).then(||path.to_owned())
+}
+fn media_uncertain(job:&MediaJobRecord)->MediaJobRecord{
+    let mut next=job.clone();next.state="uncertain".into();next
+}
+fn media_response_job(job:&MediaJobRecord,payload:&serde_json::Value,caps:Option<&MediaCapabilities>)->MediaJobRecord{
+    let mut next=job.clone();
+    if !payload.is_object(){return media_uncertain(job);}
+    let asset=media_result_path(job,payload);
+    if job.state=="submitting"{
+        let Some(caps)=caps else{return media_uncertain(job);};
+        if let Some(rid)=payload.get("id") {
+            let Some(rid)=rid.as_str().filter(|s|safe_id(s))else{return media_uncertain(job);};
+            if !is_video(&job.operation)&&!caps.async_images{return media_uncertain(job);}
+            let path=poll_path(&job.operation,rid);
+            next.remote_id=Some(rid.into());next.poll_path=Some(path.clone());
+            if is_video(&job.operation)&&caps.video_content{next.content_path=Some(format!("{path}/content"));}
+            next.state="queued".into();
+        }else if !is_video(&job.operation) && asset.is_some() && (payload.get("status").is_none() ||
+            matches!(payload.get("status").and_then(|s|s.as_str()),Some("succeeded"|"completed"))){
+            next.state="succeeded".into();next.result_path=asset;return next;
+        }else{return media_uncertain(job);}
+    }else if let Some(rid)=payload.get("id"){
+        if rid.as_str()!=job.remote_id.as_deref(){return media_uncertain(job);}
+    }
+    next.state=match payload.get("status").and_then(|v|v.as_str()){
+        None if job.state=="submitting"&&payload.get("status").is_none()=>next.state.clone(),
+        Some("queued"|"pending")=>next.state.clone(),
+        Some("running"|"in_progress"|"processing")=>"running".into(),
+        Some("succeeded"|"completed") if asset.is_some()||next.content_path.is_some()=>"succeeded".into(),
+        Some("failed"|"cancelled")=>"failed".into(),
+        _=>"uncertain".into(),
+    };
+    if next.state=="succeeded"{next.result_path=asset;}
+    next
+}
+impl MediaJobStore {
+    /// Fail closed instead of silently omitting corrupt records. Bounded enumeration.
+    pub(crate) fn list(&self)->MediaResult<Vec<MediaJobRecord>>{
+        let mut jobs=Vec::new();
+        for entry in fs::read_dir(&self.root).map_err(|_|"cannot list media jobs")?{
+            let entry=entry.map_err(|_|"cannot list media jobs")?;
+            let name=entry.file_name();
+            let Some(id)=name.to_str().and_then(|s|s.strip_suffix(".json"))else{continue};
+            if jobs.len()>=1000{return Err("media job list limit");}
+            jobs.push(self.load(id)?);
+        }
+        jobs.sort_by(|a,b|b.created_at_ms.cmp(&a.created_at_ms).then_with(||a.id.cmp(&b.id)));
+        Ok(jobs)
+    }
+    /// Local pause/resume only; does not cancel remote work or an in-flight GET.
+    pub(crate) fn set_polling(&self,id:&str,enabled:bool)->MediaResult<MediaJobRecord>{
+        let old=self.load(id)?;let mut next=old.clone();
+        if enabled{
+            if old.state!="polling_stopped"{return Err("media polling not paused");}
+            next.state=old.resumed_state.clone().ok_or("missing resume state")?;next.resumed_state=None;
+        }else{
+            if !matches!(old.state.as_str(),"queued"|"running"){return Err("media polling not active");}
+            next.state="polling_stopped".into();next.resumed_state=Some(old.state.clone());
+        }
+        self.compare_and_set(&old,&next)?;Ok(next)
+    }
+}
+impl NativeMediaTransport {
+    pub(crate) fn create_draft(&self,store:&MediaJobStore,op:&str,caps:&MediaCapabilities)->MediaResult<MediaJobRecord>{
+        if !caps.enabled.iter().any(|s|s==op){return Err("media capability not approved");}
+        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"invalid clock")?.as_millis();
+        let draft=MediaJobRecord{id:uuid::Uuid::new_v4().to_string(),provider_id:self.provider_id.clone(),operation:op.into(),state:"draft".into(),
+            created_at_ms:u64::try_from(now).map_err(|_|"invalid clock")?,provider_origin:Some(self.origin.clone()),remote_id:None,
+            poll_path:None,content_path:None,result_path:None,resumed_state:None};
+        store.create(&draft)?;Ok(draft)
+    }
+    /// The native coordinator owns the ONLY pre-POST compare-and-set.
+    /// A losing caller returns before I/O and cannot overwrite the winner.
+    pub(crate) async fn submit_job(&self,store:&MediaJobStore,id:&str,caps:&MediaCapabilities,input:&MediaInput)->MediaResult<MediaOutcome>{
+        let draft=store.load(id)?;
+        let req=media_input_request(&draft,caps,input)?;
+        let mut begun=draft.clone();begun.state="submitting".into();
+        begun.provider_origin=Some(self.origin.clone());
+        self.check_binding(&begun,&req)?;
+        store.compare_and_set(&draft,&begun)?;
+        let exchange=self.execute(&begun,req).await;
+        let outcome=match exchange{
+            Ok(r) if (200..300).contains(&r.status)=>{
+                let next=serde_json::from_slice(&r.body).map(|v|media_response_job(&begun,&v,Some(caps))).unwrap_or_else(|_|media_uncertain(&begun));
+                let error=(next.state=="uncertain").then_some("bad_response");
+                MediaOutcome::new(next,Some(&r),error)
+            },
+            Ok(r)=>MediaOutcome::new(media_uncertain(&begun),Some(&r),Some("http")),
+            Err(_)=>MediaOutcome::new(media_uncertain(&begun),None,Some("transport")),
+        };
+        store.compare_and_set(&begun,&outcome.job)?;
+        Ok(outcome)
+    }
+    /// One GET only. HTTP/transport failures preserve known identity; no resend.
+    pub(crate) async fn poll_job(&self,store:&MediaJobStore,id:&str)->MediaResult<MediaOutcome>{
+        let old=store.load(id)?;
+        let path=old.poll_path.as_deref().ok_or("missing poll route")?;
+        let request=get_media_request(path);
+        self.check_binding(&old,&request)?;
+        if !matches!(old.state.as_str(),"queued"|"running"){return Err("media polling not active");}
+        let response=match self.read(store,&old,request).await{
+            Ok(r)=>r,Err(_)=>return Ok(MediaOutcome::new(old,None,Some("transport"))),
+        };
+        if !(200..300).contains(&response.status){return Ok(MediaOutcome::new(old,Some(&response),Some("http")));}
+        let next=serde_json::from_slice(&response.body).map(|v|media_response_job(&old,&v,None)).unwrap_or_else(|_|media_uncertain(&old));
+        store.compare_and_set(&old,&next)?;
+        let error=(next.state=="uncertain").then_some("bad_response");
+        Ok(MediaOutcome::new(next,Some(&response),error))
+    }
+    /// Result bytes remain native; a future UI must choose a safe save destination.
+    pub(crate) async fn download_job(&self,store:&MediaJobStore,id:&str)->MediaResult<MediaResponse>{
+        let job=store.load(id)?;
+        if job.state!="succeeded"{return Err("media not completed");}
+        let path=job.result_path.as_deref().or(job.content_path.as_deref()).ok_or("missing result route")?;
+        self.read(store,&job,get_media_request(path)).await
+    }
+}
+
+
+// Manager-only metadata bridge; no URLs, keys, raw request bodies or network.
+// The general Relay/MCP dispatch must never call this function.
+pub(crate) fn dispatch_media_metadata(root:&Path,method:&str,args:&[serde_json::Value])->MediaResult<serde_json::Value>{
+    let store=MediaJobStore::new(root)?;
+    if method=="mediaJobList"&&args.is_empty(){
+        return serde_json::to_value(store.list()?).map_err(|_|"cannot encode media jobs");
+    }
+    let [id]=args else{return Err("invalid media metadata arguments");};
+    let id=id.as_str().filter(|s|safe_id(s)).ok_or("invalid media job identity")?;
+    let job=match method{
+        "mediaJobGet"=>store.load(id)?,
+        "mediaJobPause"=>store.set_polling(id,false)?,
+        "mediaJobResume"=>store.set_polling(id,true)?,
+        _=>return Err("unsupported media metadata method"),
+    };
+    serde_json::to_value(job).map_err(|_|"cannot encode media job")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,4 +690,109 @@ mod tests {
         req.idempotency_key=Some("wrong".into());assert!(validate_request(&sub,&req).is_err());
         assert!(!safe_asset("/v1/media/.."));assert!(!safe_asset("/v1/media/x?key=secret"));
     }
+    fn caps()->MediaCapabilities{
+        MediaCapabilities{enabled:["image.generate","image.edit","video.generate","video.first_frame"].iter().map(|s|s.to_string()).collect(),
+            async_images:false,video_content:true,idempotency_key:true}
+    }
+    fn input()->MediaInput{
+        MediaInput{model:"fixture".into(),prompt:"local fixture".into(),aspect_ratio:"16:9".into(),duration:None,references:vec![]}
+    }
+    fn ref_image()->MediaReference{MediaReference{mime:"image/png".into(),bytes:vec![137,80,78,71,13,10,26,10,0]}}
+    #[test]
+    fn coordinator_four_request_shapes_and_preflight(){
+        let mut c=caps();let mut i=input();let d=draft("image.generate");
+        let r=media_input_request(&d,&c,&i).unwrap();
+        assert_eq!(r.path,"/v1/images/generations");assert_eq!(serde_json::from_slice::<serde_json::Value>(&r.body).unwrap()["size"],"16:9");
+        c.async_images=true;assert_eq!(media_input_request(&d,&c,&i).unwrap().path,"/v1/images/tasks");
+        let edit=draft("image.edit");assert!(media_input_request(&edit,&c,&i).is_err());
+        i.references.push(ref_image());let r=media_input_request(&edit,&c,&i).unwrap();
+        assert_eq!(r.path,"/v1/images/edits");assert!(r.content_type.unwrap().starts_with("multipart/form-data; boundary="));
+        let body=String::from_utf8_lossy(&r.body);
+        assert!(body.contains("name=\"image\"; filename=\"reference-1.png\""));assert!(body.contains("name=\"async\"\r\n\r\ntrue"));
+        i.duration=Some(6);let r=media_input_request(&draft("video.first_frame"),&c,&i).unwrap();
+        assert_eq!(r.path,"/v1/videos");let json:serde_json::Value=serde_json::from_slice(&r.body).unwrap();
+        assert_eq!(json["duration"],6);assert!(json["images"][0]["url"].as_str().unwrap().starts_with("data:image/png;base64,"));
+        i.references.clear();assert!(media_input_request(&draft("video.generate"),&c,&i).is_ok());
+        i.duration=Some(31);assert!(media_input_request(&draft("video.generate"),&c,&i).is_err());
+        assert!(media_input_request(&d,&MediaCapabilities::default(),&input()).is_err());
+    }
+    #[tokio::test]
+    async fn coordinator_single_submit_persists_result_and_never_replays(){
+        let body=br#"{"data":[{"url":"/v1/media/fixture.png"}]}"#.to_vec();
+        let (base,server)=fixture("200 OK",&format!("Content-Type: application/json\r\nContent-Length: {}\r\n",body.len()),body);
+        let dir=Temp::new();let store=MediaJobStore::new(&dir.0).unwrap();
+        let native=NativeMediaTransport::new("fixture-provider",&base,None).unwrap();let caps=caps();let input=input();
+        let d=native.create_draft(&store,"image.generate",&caps).unwrap();
+        let (a,b)=tokio::join!(native.submit_job(&store,&d.id,&caps,&input),native.submit_job(&store,&d.id,&caps,&input));
+        assert_eq!(a.is_ok() as u8+b.is_ok() as u8,1);
+        let result=a.or(b).unwrap();assert_eq!(result.job.state,"succeeded");assert_eq!(result.job.result_path.as_deref(),Some("/v1/media/fixture.png"));
+        assert!(native.submit_job(&store,&d.id,&caps,&input).await.is_err());
+        assert_eq!(MediaJobStore::new(&dir.0).unwrap().list().unwrap(),vec![result.job]);
+        let wire=server.join().unwrap();assert!(wire.starts_with("POST /v1/images/generations "));
+        assert!(wire.contains("\"response_format\":\"url\""));
+        let raw=fs::read_to_string(store.path(&d.id).unwrap()).unwrap();
+        assert!(!raw.contains("local fixture"));assert!(!raw.contains("prompt"));
+    }
+    #[tokio::test]
+    async fn coordinator_polls_pauses_reopens_without_post(){
+        let body=br#"{"id":"r1","status":"completed","result":{"url":"/v1/media/fixture.mp4"}}"#.to_vec();
+        let (base,server)=fixture("200 OK",&format!("Content-Type: application/json\r\nContent-Length: {}\r\n",body.len()),body);
+        let dir=Temp::new();let store=MediaJobStore::new(&dir.0).unwrap();
+        let native=NativeMediaTransport::new("fixture-provider",&base,None).unwrap();let c=caps();
+        let d=native.create_draft(&store,"video.generate",&c).unwrap();
+        let sub=submitting(&d,&base);store.compare_and_set(&d,&sub).unwrap();
+        let queued=media_response_job(&sub,&serde_json::json!({"id":"r1","status":"queued"}),Some(&c));
+        store.compare_and_set(&sub,&queued).unwrap();
+        assert_eq!(store.set_polling(&d.id,false).unwrap().state,"polling_stopped");
+        assert!(native.poll_job(&store,&d.id).await.is_err());
+        let store=MediaJobStore::new(&dir.0).unwrap();assert_eq!(store.list().unwrap()[0].state,"polling_stopped");
+        assert_eq!(store.set_polling(&d.id,true).unwrap(),queued);
+        let outcome=native.poll_job(&store,&d.id).await.unwrap();
+        assert_eq!(outcome.job.state,"succeeded");assert_eq!(outcome.job.result_path.as_deref(),Some("/v1/media/fixture.mp4"));
+        assert_eq!(store.load(&d.id).unwrap(),outcome.job);
+        assert!(server.join().unwrap().starts_with("GET /v1/videos/r1 "));
+    }
+    #[tokio::test]
+    async fn coordinator_http_failure_marks_submission_uncertain(){
+        let (base,server)=fixture("429 Too Many Requests","Retry-After: 7200\r\nContent-Length: 0\r\n",vec![]);
+        let dir=Temp::new();let store=MediaJobStore::new(&dir.0).unwrap();let native=NativeMediaTransport::new("fixture-provider",&base,None).unwrap();
+        let c=caps();let mut i=input();i.duration=Some(6);let d=native.create_draft(&store,"video.generate",&c).unwrap();
+        let result=native.submit_job(&store,&d.id,&c,&i).await.unwrap();
+        assert_eq!(result.job.state,"uncertain");assert_eq!(result.retry_after_seconds,Some(7200));assert_eq!(result.error,Some("http"));
+        assert!(native.submit_job(&store,&d.id,&c,&i).await.is_err());
+        assert!(server.join().unwrap().starts_with("POST /v1/videos "));
+    }
+    #[test]
+    fn coordinator_response_parser_rejects_foreign_and_ambiguous_results(){
+        let c=caps();let d=draft("image.generate");let sub=submitting(&d,"http://127.0.0.1:1234");
+        for url in ["https://other.example/v1/media/x.png","/v1/media/../x.png","/v1/media/x.png?token=no","//127.0.0.1:1234/v1/media/x.png"]{
+            assert_eq!(media_response_job(&sub,&serde_json::json!({"data":[{"url":url}]}),Some(&c)).state,"uncertain");
+        }
+        assert_eq!(media_response_job(&sub,&serde_json::json!({"id":"unexpected","status":"queued"}),Some(&c)).state,"uncertain");
+        let mut c=c;c.async_images=true;
+        let queued=media_response_job(&sub,&serde_json::json!({"id":"r1","status":"queued"}),Some(&c));
+        assert_eq!(queued.poll_path.as_deref(),Some("/v1/images/tasks/r1"));
+        assert_eq!(media_response_job(&queued,&serde_json::json!({"id":"other","status":"completed","url":"/v1/media/ok.png"}),None).state,"uncertain");
+        assert_eq!(media_response_job(&queued,&serde_json::json!({"id":"r1","status":"unknown"}),None).remote_id,Some("r1".into()));
+        assert_eq!(media_response_job(&queued,&serde_json::json!({"status":"completed"}),None).state,"uncertain");
+        let running=media_response_job(&queued,&serde_json::json!({"status":"running"}),None);
+        assert_eq!(media_response_job(&running,&serde_json::json!({"status":"queued"}),None).state,"running");
+    }
+
+    #[test]
+    fn metadata_bridge_only_supports_typed_local_job_actions(){
+        let dir=Temp::new();let store=MediaJobStore::new(&dir.0).unwrap();let d=draft("video.generate");store.create(&d).unwrap();
+        let sub=submitting(&d,"http://127.0.0.1:1234");store.compare_and_set(&d,&sub).unwrap();
+        let queued=media_response_job(&sub,&serde_json::json!({"id":"r1","status":"queued"}),Some(&caps()));
+        store.compare_and_set(&sub,&queued).unwrap();
+        let id=serde_json::json!(d.id);let args=vec![id.clone()];
+        assert_eq!(dispatch_media_metadata(&dir.0,"mediaJobList",&[]).unwrap().as_array().unwrap().len(),1);
+        assert_eq!(dispatch_media_metadata(&dir.0,"mediaJobGet",&args).unwrap()["state"],"queued");
+        assert_eq!(dispatch_media_metadata(&dir.0,"mediaJobPause",&args).unwrap()["state"],"polling_stopped");
+        assert_eq!(dispatch_media_metadata(&dir.0,"mediaJobResume",&args).unwrap()["state"],"queued");
+        for (method,bad_args) in [("mediaJobGet",vec![serde_json::json!("../bad")]),("mediaJobList",vec![id.clone()]),("mediaJobSubmit",args.clone()),("mediaJobResume",vec![id.clone(),serde_json::json!(true)])]{
+            assert!(dispatch_media_metadata(&dir.0,method,&bad_args).is_err());
+        }
+    }
+
 }

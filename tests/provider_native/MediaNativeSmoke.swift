@@ -84,6 +84,75 @@ private func rejectingAsync<T>(_ work: () async throws -> T) async -> Bool {
     try requireMedia(bytes.contentType=="image/png" && bytes.body.starts(with:[137,80,78,71,13,10,26,10]),"synthetic image signature")
     print("PASS Swift native bounded same-origin media read")
     try requireMedia(rejecting{try NativeMediaTransport(providerId:"fixture-provider",base:"http://192.168.1.1/v1",key:nil)},"unsafe HTTP denied")
+    let caps=NativeMediaCapabilities(enabled:["image.generate","image.edit","video.generate","video.first_frame"],videoContent:true,idempotencyKey:true)
+    var asyncCaps=caps;asyncCaps.asyncImages=true
+    let input=NativeMediaInput(model:"fixture",prompt:"local fixture",aspectRatio:"16:9")
+    let ref=NativeMediaReference(mime:"image/png",bytes:Data([137,80,78,71,13,10,26,10,0]))
+    let seeded=try native.createDraft(store:store,operation:"image.generate",caps:caps)
+    try requireMedia(seeded.providerOrigin==base && seeded.state=="draft","native draft binding")
+    try requireMedia(rejecting{try native.createDraft(store:store,operation:"invalid",caps:caps)},"unapproved capability refused")
+    let invalid=await rejectingAsync{try await native.submitJob(store:store,id:seeded.id,caps:NativeMediaCapabilities(enabled:[]),input:input)}
+    try requireMedia(invalid,"unapproved submit refused")
+    let im2=draft("coord-image","image.generate");try store.create(im2)
+    let result=try await native.submitJob(store:store,id:im2.id,caps:caps,input:input)
+    try requireMedia(result.job.state=="succeeded" && result.job.resultPath=="/v1/media/fixture.png","sync image parse")
+    let replay=await rejectingAsync{try await native.submitJob(store:store,id:im2.id,caps:caps,input:input)}
+    try requireMedia(replay,"coordinator refuses replay")
+    let persisted=try Data(contentsOf:root.appendingPathComponent(im2.id+".json"))
+    try requireMedia(!String(decoding:persisted,as:UTF8.self).contains("local fixture"),"prompt not persisted")
+    let downloaded=try await native.downloadJob(store:store,id:im2.id)
+    try requireMedia(downloaded.contentType=="image/png","coordinator image content")
+    let edit=draft("coord-edit","image.edit");try store.create(edit)
+    let missingRef=await rejectingAsync{try await native.submitJob(store:store,id:edit.id,caps:asyncCaps,input:input)}
+    try requireMedia(missingRef,"edit requires image")
+    var editInput=input;editInput.references=[ref]
+    let editResult=try await native.submitJob(store:store,id:edit.id,caps:asyncCaps,input:editInput)
+    try requireMedia(editResult.job.state=="queued" && editResult.job.pollPath=="/v1/images/tasks/edit-remote","async edit remote binding")
+    let editDone=try await native.pollJob(store:store,id:edit.id)
+    try requireMedia(editDone.job.state=="succeeded","async image completion")
+    let asyncImage=draft("coord-async","image.generate");try store.create(asyncImage)
+    let asyncResult=try await native.submitJob(store:store,id:asyncImage.id,caps:asyncCaps,input:input)
+    try requireMedia(asyncResult.job.state=="queued" && asyncResult.job.remoteId=="async-remote","async image generation")
+    let video=draft("coord-video","video.generate");try store.create(video)
+    var videoInput=input;videoInput.duration=6
+    let videoResult=try await native.submitJob(store:store,id:video.id,caps:caps,input:videoInput)
+    try requireMedia(videoResult.job.state=="queued","video generation")
+    let stopped=try store.setPolling(video.id,enabled:false)
+    try requireMedia(stopped.state=="polling_stopped","local pause")
+    let blocked=await rejectingAsync{try await native.pollJob(store:store,id:video.id)}
+    try requireMedia(blocked,"paused job never polls")
+    let restarted=try NativeMediaJobStore(root:root)
+    let list=try restarted.list()
+    try requireMedia(list.contains(stopped),"pause persists on reopen")
+    let resumed=try restarted.setPolling(video.id,enabled:true)
+    try requireMedia(resumed.state=="queued","local resume")
+    let throttled=try await native.pollJob(store:restarted,id:video.id)
+    try requireMedia(throttled.status==429 && throttled.retryAfterSeconds==7200 && throttled.job==resumed,"rate limit preserves remote id")
+    let videoDone=try await native.pollJob(store:restarted,id:video.id)
+    try requireMedia(videoDone.job.state=="succeeded" && videoDone.job.contentPath=="/v1/videos/coord-video-remote/content","video content fallback")
+    let videoBytes=try await native.downloadJob(store:restarted,id:video.id)
+    try requireMedia(videoBytes.contentType=="video/mp4","coordinator video content")
+    let frame=draft("coord-frame","video.first_frame");try store.create(frame)
+    var frameInput=videoInput;frameInput.references=[ref]
+    let frameResult=try await native.submitJob(store:store,id:frame.id,caps:caps,input:frameInput)
+    try requireMedia(frameResult.job.state=="succeeded" && frameResult.job.resultPath=="/v1/media/fixture.mp4","first-frame video")
+    let uncertain=draft("coord-uncertain","video.generate");try store.create(uncertain)
+    let failed=try await native.submitJob(store:store,id:uncertain.id,caps:caps,input:videoInput)
+    try requireMedia(failed.job.state=="uncertain" && failed.retryAfterSeconds==7200,"ambiguous POST never retry")
+    let uncertainReplay=await rejectingAsync{try await native.submitJob(store:store,id:uncertain.id,caps:caps,input:videoInput)}
+    try requireMedia(uncertainReplay,"uncertain submit cannot replay")
+    print("PASS Swift typed coordinator four media operations, async submit, pause/reopen/resume, sanitized rate limit and no replay")
+
+    let jobList=try dispatchNativeMediaMetadata(root:root,method:"mediaJobList",args:[]) as? [[String:Any]]
+    try requireMedia(jobList?.contains(where:{$0["id"] as? String == asyncImage.id})==true,"local metadata list")
+    let metaPaused=try dispatchNativeMediaMetadata(root:root,method:"mediaJobPause",args:[asyncImage.id]) as? [String:Any]
+    try requireMedia(metaPaused?["state"] as? String=="polling_stopped","local metadata pause")
+    let metaResumed=try dispatchNativeMediaMetadata(root:root,method:"mediaJobResume",args:[asyncImage.id]) as? [String:Any]
+    try requireMedia(metaResumed?["state"] as? String=="queued","local metadata resume")
+    try requireMedia(rejecting{try dispatchNativeMediaMetadata(root:root,method:"mediaJobSubmit",args:[asyncImage.id])},"no generation RPC")
+    try requireMedia(rejecting{try dispatchNativeMediaMetadata(root:root,method:"mediaJobGet",args:["../bad"])},"unsafe id refused")
+    try requireMedia(rejecting{try dispatchNativeMediaMetadata(root:root,method:"mediaJobList",args:[asyncImage.id])},"unexpected arguments refused")
+    print("PASS Swift typed manager metadata router")
     print("PASS Swift media native smoke")
   }
 }

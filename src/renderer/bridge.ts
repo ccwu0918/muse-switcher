@@ -404,6 +404,23 @@ async function invoke<T>(method: string, ...args: unknown[]): Promise<T> {
   throw new Error("请在 Muse Switcher 桌面客户端中运行");
 }
 
+/** Local persisted metadata only. Generation, network polling and downloads
+ * are intentionally not IPC methods until native provider consent is wired. */
+export interface NativeMediaJobApi {
+  list: () => Promise<import("../shared/providerMedia").MediaJob[]>;
+  get: (id: string) => Promise<import("../shared/providerMedia").MediaJob>;
+  pause: (id: string) => Promise<import("../shared/providerMedia").MediaJob>;
+  resume: (id: string) => Promise<import("../shared/providerMedia").MediaJob>;
+}
+export function createNativeMediaJobApi(): NativeMediaJobApi {
+  return {
+    list: () => invoke("mediaJobList"),
+    get: id => invoke("mediaJobGet", id),
+    pause: id => invoke("mediaJobPause", id),
+    resume: id => invoke("mediaJobResume", id),
+  };
+}
+
 export function createNativeMuseApi(): MuseDesktopApi {
   return {
     getSnapshot: () => invoke("getSnapshot"),

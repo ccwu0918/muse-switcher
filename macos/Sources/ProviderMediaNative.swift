@@ -317,3 +317,222 @@ final class NativeMediaTransport: @unchecked Sendable {
     return NativeMediaResponse(status:response.statusCode,contentType:mime,retryAfter:retry,body:body)
   }
 }
+
+// Typed coordinator: only a trusted application adapter supplies capability
+// consent and configured provider credentials. Not an arbitrary RPC surface.
+struct NativeMediaCapabilities: Sendable {
+  var enabled: Set<String>
+  var asyncImages: Bool = false
+  var videoContent: Bool = false
+  var idempotencyKey: Bool = false
+}
+struct NativeMediaReference: Sendable { var mime: String; var bytes: Data }
+struct NativeMediaInput: Sendable {
+  var model: String
+  var prompt: String
+  var aspectRatio: String
+  var duration: Int? = nil
+  var references: [NativeMediaReference] = []
+}
+struct NativeMediaOutcome: Codable, Sendable {
+  var job: NativeMediaJob
+  var status: Int?
+  var retryAfterSeconds: UInt32?
+  var error: String?
+  init(_ job: NativeMediaJob, _ response: NativeMediaResponse? = nil, _ error: String? = nil) {
+    self.job=job;self.status=response?.status;self.error=error
+    if let raw=response?.retryAfter,!raw.isEmpty,raw.utf8.allSatisfy({ (48...57).contains($0) }) {
+      self.retryAfterSeconds=UInt32(raw)
+    }
+  }
+}
+private func mediaInputRequest(_ job:NativeMediaJob,_ caps:NativeMediaCapabilities,_ input:NativeMediaInput) throws -> NativeMediaRequest {
+  guard job.state=="draft",caps.enabled.contains(job.operation) else {throw MediaNativeError("media capability not approved")}
+  let model=input.model.trimmingCharacters(in:.whitespacesAndNewlines)
+  guard !model.isEmpty,input.model.utf8.count<=128,!input.prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+        input.prompt.utf8.count<=16_384,["21:9","16:9","4:3","1:1","3:4","9:16"].contains(input.aspectRatio)
+  else {throw MediaNativeError("invalid media input")}
+  let count=input.references.count
+  switch job.operation {
+  case "image.edit": guard (1...4).contains(count) else {throw MediaNativeError("invalid reference count")}
+  case "video.first_frame": guard count==1 else {throw MediaNativeError("invalid reference count")}
+  default: guard count==0 else {throw MediaNativeError("invalid reference count")}
+  }
+  var total=0
+  for ref in input.references {
+    guard ref.bytes.count<=8*mediaMiB,["image/png","image/jpeg","image/webp"].contains(ref.mime),
+          mediaSignature(ref.mime,ref.bytes) else {throw MediaNativeError("invalid image reference")}
+    total+=ref.bytes.count
+  }
+  guard total<=16*mediaMiB else {throw MediaNativeError("reference size limit")}
+  if mediaVideo(job.operation) {
+    guard let duration=input.duration,(4...30).contains(duration) else {throw MediaNativeError("invalid video duration")}
+  } else if input.duration != nil {throw MediaNativeError("unexpected duration")}
+  let path:String,contentType:String,body:Data
+  if job.operation=="image.edit" {
+    let boundary="MuseMedia"+UUID().uuidString.replacingOccurrences(of:"-",with:"")
+    let delimiter="--"+boundary
+    guard !input.model.contains(delimiter),!input.prompt.contains(delimiter),
+          !input.references.contains(where:{$0.bytes.range(of:Data(delimiter.utf8)) != nil})
+    else {throw MediaNativeError("multipart delimiter collision")}
+    var bytes=Data()
+    func field(_ name:String,_ value:String) {
+      bytes.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
+    }
+    field("model",model);field("prompt",input.prompt);field("size",input.aspectRatio);field("response_format","url")
+    if caps.asyncImages {field("async","true")}
+    for (i,ref) in input.references.enumerated() {
+      let ext=ref.mime=="image/png" ? "png" : ref.mime=="image/jpeg" ? "jpg" : "webp"
+      bytes.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"image\"; filename=\"reference-\(i+1).\(ext)\"\r\nContent-Type: \(ref.mime)\r\n\r\n".utf8))
+      bytes.append(ref.bytes);bytes.append(Data("\r\n".utf8))
+    }
+    bytes.append(Data("--\(boundary)--\r\n".utf8))
+    path="/v1/images/edits";contentType="multipart/form-data; boundary="+boundary;body=bytes
+  } else {
+    var obj:[String:Any]=["model":model,"prompt":input.prompt]
+    if mediaVideo(job.operation) {
+      obj["duration"]=input.duration!;obj["aspect_ratio"]=input.aspectRatio
+      if job.operation=="video.first_frame" {
+        let ref=input.references[0]
+        obj["images"]=[["url":"data:"+ref.mime+";base64,"+ref.bytes.base64EncodedString()]]
+      }
+      path="/v1/videos"
+    }else{
+      obj["size"]=input.aspectRatio;obj["response_format"]="url"
+      path=caps.asyncImages ? "/v1/images/tasks" : "/v1/images/generations"
+    }
+    body=try JSONSerialization.data(withJSONObject:obj);contentType="application/json"
+  }
+  return NativeMediaRequest(method:"POST",path:path,contentType:contentType,body:body,idempotencyKey:caps.idempotencyKey ? job.id : nil)
+}
+private func nativeMediaResultPath(_ job:NativeMediaJob,_ payload:[String:Any])->String? {
+  let result=payload["result"] as? [String:Any]
+  let first=(payload["data"] as? [[String:Any]])?.first
+  guard let raw=(payload["url"] as? String) ?? (result?["url"] as? String) ?? (first?["url"] as? String)
+  else {return nil}
+  let path:String
+  if raw.hasPrefix("/") {path=raw}
+  else if let origin=job.providerOrigin,raw.hasPrefix(origin){path=String(raw.dropFirst(origin.count))}
+  else{return nil}
+  return mediaAsset(path) ? path : nil
+}
+private func mediaUncertain(_ job:NativeMediaJob)->NativeMediaJob {
+  var next=job;next.state="uncertain";return next
+}
+private func nativeMediaResponseJob(_ job:NativeMediaJob,_ data:Data,_ caps:NativeMediaCapabilities?)->NativeMediaJob {
+  guard let payload=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any] else {return mediaUncertain(job)}
+  var next=job
+  let asset=nativeMediaResultPath(job,payload)
+  let status=payload["status"] as? String
+  if job.state=="submitting" {
+    guard let caps else{return mediaUncertain(job)}
+    if let rawId=payload["id"] {
+      guard let rid=rawId as? String,mediaId(rid),mediaVideo(job.operation)||caps.asyncImages else {return mediaUncertain(job)}
+      let path=nativeMediaPoll(job.operation,rid)
+      next.remoteId=rid;next.pollPath=path;next.state="queued"
+      if mediaVideo(job.operation)&&caps.videoContent {next.contentPath=path+"/content"}
+    } else if !mediaVideo(job.operation),let asset,payload["status"]==nil || status=="succeeded" || status=="completed" {
+      next.state="succeeded";next.resultPath=asset;return next
+    } else{return mediaUncertain(job)}
+  } else if let rid=payload["id"] {
+    guard let id=rid as? String,id==job.remoteId else{return mediaUncertain(job)}
+  }
+  switch status {
+  case nil where job.state=="submitting" && payload["status"]==nil:break
+  case "queued","pending":break
+  case "running","in_progress","processing":next.state="running"
+  case "succeeded","completed":next.state=asset != nil || next.contentPath != nil ? "succeeded" : "uncertain"
+  case "failed","cancelled":next.state="failed"
+  default:next.state="uncertain"
+  }
+  if next.state=="succeeded" {
+    next.resultPath=asset
+  }
+  return next
+}
+extension NativeMediaJobStore {
+  func list() throws -> [NativeMediaJob] {
+    let entries=try FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:nil)
+    var jobs:[NativeMediaJob]=[]
+    for file in entries where file.pathExtension=="json" {
+      guard jobs.count<1000 else{throw MediaNativeError("media job list limit")}
+      jobs.append(try load(file.deletingPathExtension().lastPathComponent))
+    }
+    return jobs.sorted{ $0.createdAtMs != $1.createdAtMs ? $0.createdAtMs > $1.createdAtMs : $0.id < $1.id }
+  }
+  // Pause local polling only. Do not promise remote cancellation.
+  func setPolling(_ id:String,enabled:Bool) throws -> NativeMediaJob {
+    let old=try load(id);var next=old
+    if enabled {
+      guard old.state=="polling_stopped",let state=old.resumedState else{throw MediaNativeError("media polling not paused")}
+      next.state=state;next.resumedState=nil
+    }else{
+      guard ["queued","running"].contains(old.state) else{throw MediaNativeError("media polling not active")}
+      next.state="polling_stopped";next.resumedState=old.state
+    }
+    try compareAndSet(old,next);return next
+  }
+}
+extension NativeMediaTransport {
+  func createDraft(store:NativeMediaJobStore,operation:String,caps:NativeMediaCapabilities) throws -> NativeMediaJob {
+    guard caps.enabled.contains(operation) else{throw MediaNativeError("media capability not approved")}
+    let ms=Date().timeIntervalSince1970*1000
+    guard ms>=0,ms<=9_007_199_254_740_991 else{throw MediaNativeError("invalid clock")}
+    let job=NativeMediaJob(id:UUID().uuidString,providerId:providerId,operation:operation,state:"draft",createdAtMs:UInt64(ms),providerOrigin:origin)
+    try store.create(job);return job
+  }
+  // Own exactly one native pre-POST CAS. Do not chain the TS submit CAS here.
+  func submitJob(store:NativeMediaJobStore,id:String,caps:NativeMediaCapabilities,input:NativeMediaInput) async throws -> NativeMediaOutcome {
+    let draft=try store.load(id)
+    let request=try mediaInputRequest(draft,caps,input)
+    var begun=draft;begun.state="submitting";begun.providerOrigin=origin
+    _=try binding(begun,request)
+    try store.compareAndSet(draft,begun)
+    let outcome:NativeMediaOutcome
+    do {
+      let response=try await execute(begun,request)
+      if (200..<300).contains(response.status) {
+        let next=nativeMediaResponseJob(begun,response.body,caps)
+        outcome=NativeMediaOutcome(next,response,next.state=="uncertain" ? "bad_response" : nil)
+      }else{outcome=NativeMediaOutcome(mediaUncertain(begun),response,"http")}
+    }catch{outcome=NativeMediaOutcome(mediaUncertain(begun),nil,"transport")}
+    try store.compareAndSet(begun,outcome.job)
+    return outcome
+  }
+  func pollJob(store:NativeMediaJobStore,id:String) async throws -> NativeMediaOutcome {
+    let old=try store.load(id)
+    guard ["queued","running"].contains(old.state),let path=old.pollPath else{throw MediaNativeError("media polling not active")}
+    let req=NativeMediaRequest(method:"GET",path:path)
+    _=try binding(old,req)
+    let response:NativeMediaResponse
+    do {response=try await read(store:store,job:old,request:req)}
+    catch{return NativeMediaOutcome(old,nil,"transport")}
+    guard (200..<300).contains(response.status) else{return NativeMediaOutcome(old,response,"http")}
+    let next=nativeMediaResponseJob(old,response.body,nil)
+    try store.compareAndSet(old,next)
+    return NativeMediaOutcome(next,response,next.state=="uncertain" ? "bad_response" : nil)
+  }
+  func downloadJob(store:NativeMediaJobStore,id:String) async throws -> NativeMediaResponse {
+    let job=try store.load(id)
+    guard job.state=="succeeded",let path=job.resultPath ?? job.contentPath else {throw MediaNativeError("media not completed")}
+    return try await read(store:store,job:job,request:NativeMediaRequest(method:"GET",path:path))
+  }
+}
+
+// Manager-only local metadata router. No generation, network, Relay or MCP.
+func dispatchNativeMediaMetadata(root:URL,method:String,args:[Any]) throws -> Any {
+  let store=try NativeMediaJobStore(root:root)
+  let encoder=JSONEncoder()
+  if method=="mediaJobList",args.isEmpty {
+    return try JSONSerialization.jsonObject(with:encoder.encode(store.list()))
+  }
+  guard args.count==1,let id=args[0] as? String,mediaId(id) else{throw MediaNativeError("invalid media metadata arguments")}
+  let job:NativeMediaJob
+  switch method {
+  case "mediaJobGet":job=try store.load(id)
+  case "mediaJobPause":job=try store.setPolling(id,enabled:false)
+  case "mediaJobResume":job=try store.setPolling(id,enabled:true)
+  default:throw MediaNativeError("unsupported media metadata method")
+  }
+  return try JSONSerialization.jsonObject(with:encoder.encode(job))
+}

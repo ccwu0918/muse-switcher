@@ -58,6 +58,17 @@ async fn muse_dispatch(
   if webview.label() != "manager" {
     return Err("仅主管理视图可调用本地桥接".into());
   }
+  // Reserved local-only media metadata namespace. Never forward these methods
+  // into the shared dispatcher used by Relay/MCP.
+  if method.starts_with("mediaJob") {
+    let url = webview.url().map_err(|_| "cannot verify manager origin".to_string())?;
+    let bundled = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
+      || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost"));
+    if !bundled || url.username() != "" || url.password().is_some() || url.port().is_some() {
+      return Err("media metadata requires bundled manager".into());
+    }
+    return mgr.dispatch_local_media_metadata(&method, &args).await;
+  }
   mgr.dispatch(&app, &method, args).await
 }
 

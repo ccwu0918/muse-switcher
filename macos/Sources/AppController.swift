@@ -2500,6 +2500,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
     let args = (body["args"] as? [Any]) ?? []
     do {
+      // Reserved namespace stays inside the verified bundled main-frame handler.
+      // Do not expose it through the general local/remote dispatcher.
+      if method.hasPrefix("mediaJob") {
+        guard body["args"] is [Any] else { throw AppError("Invalid media metadata arguments") }
+        let root = userDataDir.appendingPathComponent("provider-media-jobs", isDirectory: true)
+        return (try dispatchNativeMediaMetadata(root: root, method: method, args: args), nil)
+      }
       let result = try await dispatch(method: method, args: args)
       return (result, nil)
     } catch {

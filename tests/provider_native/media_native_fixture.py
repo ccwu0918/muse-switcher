@@ -47,7 +47,11 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized(label): return
         try:
             length=int(self.headers.get("Content-Length",0))
-            data=json.loads(self.rfile.read(length))
+            raw=self.rfile.read(length)
+            if key.startswith("coord-"):
+                self.coordinator(key, raw)
+                return
+            data=json.loads(raw)
             assert 0<length<=1024 and data=={"model":"fixture","prompt":"local fixture"}
             assert self.headers.get("Content-Type")=="application/json"
         except Exception:
@@ -62,10 +66,52 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200,b'{"data":[{"url":"/v1/media/fixture.png"}]}',{"Content-Type":"application/json"})
         else:
             self.reply(400)
+    def coordinator(self, key, raw):
+        mime=self.headers.get("Content-Type","")
+        if key=="coord-edit":
+            assert self.path=="/v1/images/edits" and mime.startswith("multipart/form-data; boundary=")
+            assert b'name="image"; filename="reference-1.png"' in raw
+            assert b'name="async"\r\n\r\ntrue' in raw
+            assert b'name="size"\r\n\r\n16:9' in raw
+            assert bytes([137,80,78,71,13,10,26,10]) in raw
+            data={"id":"edit-remote","status":"queued"}
+        else:
+            assert mime=="application/json"
+            payload=json.loads(raw)
+            assert payload["model"]=="fixture" and payload["prompt"]=="local fixture"
+            if key=="coord-image":
+                assert self.path=="/v1/images/generations" and payload["size"]=="16:9" and payload["response_format"]=="url"
+                data={"data":[{"url":"/v1/media/fixture.png"}]}
+            elif key=="coord-async":
+                assert self.path=="/v1/images/tasks" and payload["size"]=="16:9"
+                data={"id":"async-remote","status":"queued"}
+            elif key in ("coord-video","coord-frame","coord-uncertain"):
+                assert self.path=="/v1/videos" and payload["duration"]==6 and payload["aspect_ratio"]=="16:9"
+                if key=="coord-frame":
+                    assert payload["images"]==[{"url":"data:image/png;base64,iVBORw0KGgoA"}]
+                    data={"id":"frame-remote","status":"completed","result":{"url":"/v1/media/fixture.mp4"}}
+                elif key=="coord-uncertain":
+                    self.reply(429,headers={"Retry-After":"7200"})
+                    return
+                else:
+                    assert "images" not in payload
+                    data={"id":"coord-video-remote","status":"queued"}
+            else:
+                raise ValueError("unexpected coordinator case")
+        self.reply(200,json.dumps(data).encode(),{"Content-Type":"application/json"})
     def do_GET(self):
         if not self.authorized("GET "+self.path): return
         if self.path=="/v1/videos/remote":
             self.reply(429,b"synthetic error body",{"Retry-After":"7200"})
+        elif self.path=="/v1/videos/coord-video-remote":
+            if counts.get("GET "+self.path)==1:
+                self.reply(429,headers={"Retry-After":"7200"})
+            else:
+                self.reply(200,b'{"id":"coord-video-remote","status":"completed"}',{"Content-Type":"application/json"})
+        elif self.path=="/v1/images/tasks/edit-remote":
+            self.reply(200,b'{"id":"edit-remote","status":"completed","url":"/v1/media/fixture.png"}',{"Content-Type":"application/json"})
+        elif self.path=="/v1/videos/coord-video-remote/content":
+            self.reply(200,b'\x00\x00\x00\x0cftypisom',{"Content-Type":"video/mp4"})
         elif self.path=="/v1/media/fixture.png":
             self.reply(200,bytes([137,80,78,71,13,10,26,10,0]),{"Content-Type":"image/png"})
         else:
