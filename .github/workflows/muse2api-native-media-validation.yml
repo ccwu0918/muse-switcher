@@ -1,0 +1,131 @@
+name: MUSE2API native media boundary
+on:
+  push:
+    branches:
+      - integration/muse2api-media-dev
+permissions:
+  contents: read
+jobs:
+  linux-native-media:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      NO_PROXY: localhost,127.0.0.1,::1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+      - name: Typecheck and run all frontend tests (including health and media rules)
+        run: |
+          npm ci
+          npm run audit:gate
+          npm run typecheck
+          npm test
+          npm run build:ui
+          npm run build:mobile
+      - name: Install native Linux test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev file
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri
+      - name: Run native media, Commander and provider mock regressions
+        working-directory: windows/src-tauri
+        run: cargo test --all-targets -- --nocapture
+
+  windows-native-media:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      NO_PROXY: localhost,127.0.0.1,::1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri
+      - name: Frontend audit, typecheck and test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run audit:gate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:mobile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Native Windows regression with local API fixtures
+        shell: pwsh
+        working-directory: windows/src-tauri
+        run: |
+          cargo test --all-targets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  macos-native-media:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+      - name: Build native Swift app with media boundary
+        run: |
+          npm ci
+          npm run build:app
+      - name: Compile isolated Swift native media smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc -parse-as-library -target "$(uname -m)-apple-macosx14.0" \
+            macos/Sources/ProviderMediaNative.swift tests/provider_native/MediaNativeSmoke.swift \
+            -o "$RUNNER_TEMP/provider-media-native-smoke"
+      - name: Validate native CAS and HTTP with loopback fixture only
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          python3 tests/provider_native/media_native_fixture.py --port-file "$work/port" --count-file "$work/counts" &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; rm -rf "$work"' EXIT
+          for i in $(seq 1 50); do
+            test -s "$work/port" && break
+            sleep 0.1
+          done
+          test -s "$work/port"
+          python3 - "$RUNNER_TEMP/provider-media-native-smoke" "$work/port" "$work/counts" <<'PY'
+          import json, pathlib, subprocess, sys
+          base = "http://127.0.0.1:" + pathlib.Path(sys.argv[2]).read_text()
+          subprocess.run([sys.argv[1], base], timeout=90, check=True)
+          counts = json.loads(pathlib.Path(sys.argv[3]).read_text())
+          expected = {
+              "POST /v1/videos swift-video": 1,
+              "GET /v1/videos/remote": 1,
+              "POST /v1/videos swift-redirect": 1,
+              "POST /v1/images/generations swift-image": 1,
+              "GET /v1/media/fixture.png": 1,
+          }
+          assert counts == expected, (counts, expected)
+          print("PASS Swift exact fixture request counts; no replay/redirect")
+          PY

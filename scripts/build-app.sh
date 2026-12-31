@@ -41,6 +41,7 @@ swiftc -O \
   "$ROOT_DIR/macos/Sources/CookieAndCrypto.swift" \
   "$ROOT_DIR/macos/Sources/MuseScripts.swift" \
   "$ROOT_DIR/macos/Sources/ExternalTransport.swift" \
+  "$ROOT_DIR/macos/Sources/ProviderMediaNative.swift" \
   "$ROOT_DIR/macos/Sources/GroupEngine.swift" \
   "$ROOT_DIR/macos/Sources/GroupThreadHelper.swift" \
   "$ROOT_DIR/macos/Sources/Updater.swift" \
