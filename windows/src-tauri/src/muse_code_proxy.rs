@@ -730,3 +730,105 @@ async fn handle_connection(
     }
   }
 }
+
+#[cfg(test)]
+mod validation_tests {
+  use super::*;
+
+  async fn exercise_proxy(
+    payload: Value,
+    status: &str,
+    content_type: &str,
+    response: &str,
+    estimated: bool,
+  ) -> (u16, bool, String, ParsedRequest, crate::models::UsageLedger, u64) {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = upstream.local_addr().unwrap();
+    let usage_header = if estimated { "X-Muse2api-Usage: estimated\r\n" } else { "" };
+    let wire = format!(
+      "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{usage_header}Content-Length: {}\r\nConnection: close\r\n\r\n{response}",
+      response.len()
+    );
+    let upstream_task = tokio::spawn(async move {
+      let (mut socket, _) = upstream.accept().await.unwrap();
+      let req = read_http_request(&mut socket).await.unwrap();
+      assert_eq!(req.method, "POST");
+      assert_eq!(req.path, "/v1/chat/completions");
+      assert!(!req.headers.contains_key("cookie"));
+      assert!(!req.headers.contains_key("proxy-authorization"));
+      assert!(!req.headers.contains_key("authorization"));
+      socket.write_all(wire.as_bytes()).await.unwrap();
+      let _ = socket.shutdown().await;
+      assert!(tokio::time::timeout(Duration::from_millis(200), upstream.accept()).await.is_err(), "unexpected replay");
+      req
+    });
+    let fixture_dir = std::env::temp_dir().join(format!("muse-proxy-fixture-{}", uuid::Uuid::new_v4()));
+    let usage = Arc::new(UsageTracker::new(&fixture_dir));
+    let state = Arc::new(Mutex::new(ProxySharedState {
+      enabled: true, running: true, port: 0, requests_handled: 0, last_error: None, shutdown_tx: None,
+      active_provider: Some(MuseCodeProviderRecord {
+        id: "fixture".into(), name: "Local fixture".into(), preset: "custom".into(),
+        base_url: format!("http://{upstream_addr}/v1"), api_key: String::new(),
+        model: "fixture-default".into(), auth_mode: "none".into(), last_latency_ms: None,
+        available_models: vec![], updated_at_ms: 0,
+      }),
+    }));
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = proxy.local_addr().unwrap();
+    let st = Arc::clone(&state);
+    let us = Arc::clone(&usage);
+    let proxy_task = tokio::spawn(async move {
+      let (socket, _) = proxy.accept().await.unwrap();
+      handle_connection(socket, st, us, None).await;
+    });
+    let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(8)).build().unwrap();
+    let resp = client.post(format!("http://{proxy_addr}/v1/chat/completions"))
+      .header("cookie", "fixture.example=synthetic")
+      .header("proxy-authorization", "Synthetic fixture")
+      .header("authorization", "Synthetic fixture")
+      .json(&payload).send().await.unwrap();
+    let status = resp.status().as_u16();
+    let estimated = is_estimated_provider_usage(resp.headers());
+    let body = resp.text().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(8), proxy_task).await.unwrap().unwrap();
+    let req = tokio::time::timeout(Duration::from_secs(8), upstream_task).await.unwrap().unwrap();
+    let ledger = usage.snapshot();
+    let handled = state.lock().unwrap().requests_handled;
+    let _ = std::fs::remove_dir_all(fixture_dir);
+    (status, estimated, body, req, ledger, handled)
+  }
+
+  #[tokio::test]
+  async fn validation_proxy_passthrough_and_estimated_ledger() {
+    let response = concat!(
+      "data: {\"choices\":[{\"delta\":{\"content\":\"繁體中文\"}}]}\n\n",
+      "data: {\"choices\":[{\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":4,\"total_tokens\":7}}\n\n",
+      "data: [DONE]\n\n");
+    let (status, estimated, body, req, ledger, handled) = exercise_proxy(
+      serde_json::json!({"model":"  ", "stream":true, "stream_options":{"include_usage":false}, "messages":[{"role":"user","content":"fixture"}]}),
+      "200 OK", "text/event-stream", response, true,
+    ).await;
+    assert_eq!(status, 200);
+    assert!(estimated);
+    assert_eq!(body, response);
+    let request: Value = serde_json::from_slice(&req.body).unwrap();
+    assert_eq!(request["model"], "fixture-default");
+    assert_eq!(request["stream_options"]["include_usage"], false);
+    assert_eq!(handled, 1);
+    let rec = ledger.days.iter().find_map(|day| day.byok_models.get("muse_code::fixture::fixture-default")).unwrap();
+    assert_eq!(rec.requests, 1);
+    assert_eq!(rec.total_tokens, 7);
+    assert_eq!(rec.exact_requests, 0);
+  }
+
+  #[tokio::test]
+  async fn validation_proxy_nonobject_error_no_duplicate_usage() {
+    let (status, _, _, req, ledger, handled) = exercise_proxy(
+      serde_json::json!([]), "400 Bad Request", "application/json", r#"{"error":"fixture"}"#, false,
+    ).await;
+    assert_eq!(status, 400);
+    assert_eq!(serde_json::from_slice::<Value>(&req.body).unwrap(), serde_json::json!([]));
+    assert_eq!(handled, 0);
+    assert!(ledger.days.iter().all(|day| day.byok_models.is_empty()));
+  }
+}
