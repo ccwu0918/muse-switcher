@@ -550,6 +550,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
   private let userDataDir: URL
   private var mediaConfirmationInProgress = false
+  private var mediaResultInProgress = false
   private let storeUrl: URL
   private let skillsDir: URL
   private var store: MuseStoreFile
@@ -2536,9 +2537,33 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     }
   }
 
+  private func chooseMediaSaveLocation(_ file:NativeMediaResultFile) async -> URL? {
+    guard let win=window,win.isVisible,win.attachedSheet==nil,
+      let kind=UTType(filenameExtension:file.fileExtension) else{return nil}
+    let panel=NSSavePanel()
+    panel.title="Save media result — new file only"
+    panel.nameFieldStringValue=file.suggestedName
+    panel.allowedContentTypes=[kind]
+    panel.allowsOtherFileTypes=false
+    panel.canCreateDirectories=true
+    return await withCheckedContinuation { continuation in
+      panel.beginSheetModal(for:win){ result in
+        continuation.resume(returning:result == .OK ? panel.url : nil)
+      }
+    }
+  }
+
   private func dispatchLocalMedia(method:String,args:[Any]) async throws -> Any {
     let root=userDataDir.appendingPathComponent("provider-media-jobs",isDirectory:true)
-    guard ["mediaJobCreateDraft","mediaJobSubmit","mediaJobPoll"].contains(method) else {
+    let previewRoot=userDataDir.appendingPathComponent("provider-media-previews",isDirectory:true)
+    if method=="mediaJobClearPreviewCache"{
+      guard args.isEmpty,!mediaResultInProgress else{throw AppError("invalid or busy media cache action")}
+      mediaResultInProgress=true
+      defer{mediaResultInProgress=false}
+      let cache=try NativeMediaPreviewCache(root:previewRoot)
+      return try toJsonObj(cache.clear())
+    }
+    guard ["mediaJobCreateDraft","mediaJobSubmit","mediaJobPoll","mediaJobSave","mediaJobPreview"].contains(method) else {
       return try dispatchNativeMediaMetadata(root:root,method:method,args:args)
     }
     let jobs=try NativeMediaJobStore(root:root)
@@ -2568,6 +2593,26 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let p=try localMediaProvider(job.providerId)
       let client=try NativeMediaTransport.localProvider(id:p.id,base:p.baseUrl,auth:p.authMode,key:p.apiKey)
       return try toJsonObj(await client.pollJob(store:jobs,id:id))
+    case "mediaJobSave","mediaJobPreview":
+      guard !mediaResultInProgress else{throw AppError("another media result action is active")}
+      mediaResultInProgress=true
+      defer{mediaResultInProgress=false}
+      let id=try nativeMediaBridgeId(args)
+      let job=try jobs.load(id)
+      let p=try localMediaProvider(job.providerId)
+      let client=try NativeMediaTransport.localProvider(id:p.id,base:p.baseUrl,auth:p.authMode,key:p.apiKey)
+      let file=try await client.downloadResultFile(store:jobs,id:id)
+      let outcome:NativeMediaFileOutcome
+      if method=="mediaJobSave" {
+        if let target=await chooseMediaSaveLocation(file){
+          try file.saveNew(to:target);outcome=file.outcome("saved")
+        }else{outcome=file.outcome("cancelled")}
+      }else{
+        let cache=try NativeMediaPreviewCache(root:previewRoot)
+        let target=try cache.store(file)
+        outcome=file.outcome(NSWorkspace.shared.open(target) ? "previewed" : "preview_failed")
+      }
+      return try toJsonObj(outcome)
     default:throw AppError("unsupported media method")
     }
   }

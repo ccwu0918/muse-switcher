@@ -1,6 +1,6 @@
 import type { MediaJob, MediaOperation, MediaState } from "../shared/providerMedia";
 import {eligibleLocalMediaProvider,localMediaOrigin,isVideoOperation,validateMediaComposition,encodeMediaReferences,MEDIA_RATIOS,
-  type LocalMediaProvider,type DesktopMediaApi,type DesktopMediaOutcome} from "../shared/mediaDesktop";
+  type LocalMediaProvider,type DesktopMediaApi,type DesktopMediaOutcome,type DesktopMediaFileOutcome} from "../shared/mediaDesktop";
 
 type Bi=(zh:string,en:string)=>string;
 const ops:MediaOperation[]=["image.generate","image.edit","video.generate","video.first_frame"];
@@ -29,14 +29,38 @@ export function createMediaPanel(api:DesktopMediaApi) {
     message=label(...stateLabels[r.job.state])+(r.status!=null?" · HTTP "+r.status:"")+(r.retryAfterSeconds!=null?" · Retry-After "+r.retryAfterSeconds+"s":"");
   }
   async function reload(){jobs=await api.list();loaded=true;}
-  async function action(fn:()=>Promise<void>,reloadOnError=false){
+  async function action(fn:()=>Promise<void>,reloadOnError=false,errorMessage?:string){
     if(busy)return;
     busy=true;message="";isError=false;paint();
     try {await fn();}
     catch {
-      isError=true;message=label("操作未完成，請重新整理任務紀錄；若曾提交，請勿自動重送。","Action not completed. Refresh the job records; never automatically repeat a submission.");
+      isError=true;message=errorMessage??label("操作未完成，請重新整理任務紀錄；若曾提交，請勿自動重送。","Action not completed. Refresh the job records; never automatically repeat a submission.");
       if(reloadOnError){try{await reload();}catch{/* preserve the prior metadata */}}
     }finally{busy=false;paint();}
+  }
+  function resultOutcome(r:DesktopMediaFileOutcome) {
+    const size=Number.isSafeInteger(r.byteCount)&&r.byteCount>=0?" · "+(r.byteCount/(1024*1024)).toFixed(2)+" MiB":"";
+    isError=r.action==="preview_failed";
+    switch(r.action){
+      case "saved":message=label("已另存為新檔案。","Saved as a new file.")+size;break;
+      case "previewed":message=label("已請求開啟系統媒體檢視器。","Requested opening in the system media viewer.")+size;break;
+      case "cancelled":message=label("已取消另存，未寫入檔案。","Save cancelled; no file written.");break;
+      case "preview_failed":message=label("未能啟動系統檢視器，暫存檔仍保留。可清除暫存或另存。","System viewer could not be started; cached file remains. Clear cache or save separately.");break;
+    }
+  }
+  function fileAction(job:MediaJob,preview:boolean){
+    if(busy||job.state!=="succeeded")return;
+    const p=providers.find(p=>p.id===job.providerId&&eligibleLocalMediaProvider(p)&&localMediaOrigin(p.baseUrl)===job.providerOrigin);
+    if(!p){isError=true;message=label("原供應商已變更或無法使用。","Original provider changed or unavailable.");paint();return;}
+    void action(async()=>resultOutcome(await (preview?api.preview(job.id):api.save(job.id))),false,
+      label("結果操作未完成：請檢查本機供應商、檔案格式、暫存容量，或選擇未存在的另存檔名。","Result action incomplete. Check local provider, file format, preview cache capacity, or choose a new save filename."));
+  }
+  function clearCache(){
+    void action(async()=>{
+      const r=await api.clearPreviewCache();
+      isError=r.remaining>0;
+      message=label("已清除預覽暫存","Preview cache cleared")+": "+r.removed+" · "+label("未移除","Remaining")+": "+r.remaining;
+    },false,label("未能清除預覽暫存；請關閉檢視器後重試。","Could not clear preview cache; close the viewer and retry."));
   }
   function submit(){
     if(busy)return;
@@ -102,7 +126,7 @@ export function createMediaPanel(api:DesktopMediaApi) {
       panel.append(checks,button(label("建立任務並確認生成","Create job & confirm generation"),submit,false,true));
     }
     if(message){const status=el("p",message,isError?"media-status media-error":"media-status");status.setAttribute("role","status");panel.append(status);}
-    const head=el("div",undefined,"row media-jobs-head");head.append(el("h3",label("本機任務紀錄","Local job records")),button(label("重新整理","Refresh"),()=>{void action(reload);}));
+    const head=el("div",undefined,"row media-jobs-head");head.append(el("h3",label("本機任務紀錄","Local job records")),button(label("重新整理","Refresh"),()=>{void action(reload);}),button(label("清除預覽暫存","Clear preview cache"),clearCache));
     panel.append(head);
     if(!jobs.length)panel.append(el("p",loaded?label("尚無任務","No jobs yet"):label("尚未載入任務紀錄","Job records not loaded"),"hint-text"));
     const list=el("div",undefined,"media-jobs-list");
@@ -111,7 +135,10 @@ export function createMediaPanel(api:DesktopMediaApi) {
       info.append(el("strong",label(...opLabels[job.operation])+" · "+label(...stateLabels[job.state])),
         el("div",job.providerId+" · "+new Date(job.createdAtMs).toLocaleString(),"hint-text"),el("div",job.id,"hint-text media-job-id"));
       if(job.state==="uncertain"||job.state==="submitting")info.append(el("div",label("禁止自動重送；請人工核對。","Never auto-resubmit; reconcile manually."),"hint-text"));
-      if(job.state==="succeeded")info.append(el("div",label("已取得結果路徑；預覽與儲存待接入。","Result route recorded; preview and save not wired yet."),"hint-text"));
+      const resultAvailable=job.state==="succeeded"&&Boolean(job.resultPath||job.contentPath)&&providers.some(p=>p.id===job.providerId&&eligibleLocalMediaProvider(p)&&localMediaOrigin(p.baseUrl)===job.providerOrigin);
+      if(job.state==="succeeded")info.append(el("div",resultAvailable?
+        label("預覽由系統檢視器開啟；清除預覽暫存不會刪除另存檔。","Preview opens in the system viewer. Clearing preview cache does not delete saved files."):
+        label("原供應商不可用或已變更。","Original provider is unavailable or changed."),"hint-text"));
       const actions=el("div",undefined,"row media-job-actions");
       if(job.state==="queued"||job.state==="running"){
         const wait=Math.max(0,(retryUntil.get(job.id)||0)-Date.now());
@@ -120,6 +147,9 @@ export function createMediaPanel(api:DesktopMediaApi) {
           void action(async()=>outcome(await api.poll(job.id)),true);
         },wait>0),button(label("暫停查詢","Pause polling"),()=>{void action(async()=>{updateJob(await api.pause(job.id));});}));
       }else if(job.state==="polling_stopped")actions.append(button(label("恢復查詢","Resume polling"),()=>{void action(async()=>{updateJob(await api.resume(job.id));});}));
+      else if(job.state==="succeeded")actions.append(
+        button(label("系統預覽","System preview"),()=>fileAction(job,true),!resultAvailable),
+        button(label("另存新檔","Save new file"),()=>fileAction(job,false),!resultAvailable));
       card.append(info,actions);list.append(card);
     }
     panel.append(list);host.replaceChildren(panel);

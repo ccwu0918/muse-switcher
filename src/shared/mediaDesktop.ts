@@ -29,6 +29,12 @@ export interface DesktopMediaOutcome {
   retryAfterSeconds?: number | null;
   error?: "transport" | "http" | "bad_response" | null;
 }
+export interface DesktopMediaFileOutcome {
+  action: "saved" | "previewed" | "cancelled" | "preview_failed";
+  mime: string;
+  byteCount: number;
+}
+export interface DesktopMediaCacheOutcome { removed: number; remaining: number }
 export interface DesktopMediaApi {
   list(): Promise<MediaJob[]>;
   get(id: string): Promise<MediaJob>;
@@ -37,6 +43,9 @@ export interface DesktopMediaApi {
   createDraft(input: DesktopMediaDraft): Promise<MediaJob>;
   submit(input: DesktopMediaSubmit): Promise<DesktopMediaOutcome>;
   poll(id: string): Promise<DesktopMediaOutcome>;
+  save(id: string): Promise<DesktopMediaFileOutcome>;
+  preview(id: string): Promise<DesktopMediaFileOutcome>;
+  clearPreviewCache(): Promise<DesktopMediaCacheOutcome>;
 }
 export const MEDIA_RATIOS = ["21:9","16:9","4:3","1:1","3:4","9:16"] as const;
 export const MEDIA_MIB=1024*1024;

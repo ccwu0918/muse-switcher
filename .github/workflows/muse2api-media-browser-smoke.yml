@@ -1,0 +1,23 @@
+name: MUSE2API media desktop browser smoke
+on:
+  push:
+    branches:
+      - integration/muse2api-media-dev
+      - integration/muse2api-media-browser-smoke
+permissions:
+  contents: read
+jobs:
+  chromium-panel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+      - run: npm ci
+      - name: Build and test the real panel in headless Chromium with mocked IPC
+        run: node scripts/media-panel-browser-smoke.mjs

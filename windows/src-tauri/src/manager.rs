@@ -2294,10 +2294,18 @@ impl AppManager {
   }
 
   pub(crate) async fn dispatch_local_media(&self, method: &str, args: &[Value]) -> Result<Value, String> {
-    use crate::provider_media::{self as media, MediaBridgeDraft, MediaBridgeSubmit, MediaJobStore, NativeMediaTransport};
+    use crate::provider_media::{self as media, MediaBridgeDraft, MediaBridgeSubmit, MediaJobStore, MediaPreviewCache, NativeMediaTransport};
     static SUBMIT_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-    let root = { self.inner.lock().await.user_data_dir.join("provider-media-jobs") };
-    if !matches!(method, "mediaJobCreateDraft" | "mediaJobSubmit" | "mediaJobPoll") {
+    static RESULT_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let data_dir = { self.inner.lock().await.user_data_dir.clone() };
+    let root = data_dir.join("provider-media-jobs");
+    if method == "mediaJobClearPreviewCache" {
+      if !args.is_empty() { return Err("invalid media arguments".into()); }
+      let _permit = RESULT_GATE.try_acquire().map_err(|_| "another media result action is active".to_string())?;
+      let cache = MediaPreviewCache::new(&data_dir.join("provider-media-previews")).map_err(str::to_owned)?;
+      return serde_json::to_value(cache.clear().map_err(str::to_owned)?).map_err(|_| "cannot encode cache outcome".into());
+    }
+    if !matches!(method, "mediaJobCreateDraft" | "mediaJobSubmit" | "mediaJobPoll" | "mediaJobSave" | "mediaJobPreview") {
       return media::dispatch_media_metadata(&root, method, args).map_err(str::to_owned);
     }
     let store = MediaJobStore::new(&root).map_err(str::to_owned)?;
@@ -2341,6 +2349,32 @@ impl AppManager {
         let client = NativeMediaTransport::new_local_provider(&p.id, &p.base_url, &p.auth_mode, &p.api_key).map_err(str::to_owned)?;
         let result = client.poll_job(&store, id).await.map_err(str::to_owned)?;
         serde_json::to_value(result).map_err(|_| "cannot encode media outcome".into())
+      }
+      "mediaJobSave" | "mediaJobPreview" => {
+        let _permit = RESULT_GATE.try_acquire().map_err(|_| "another media result action is active".to_string())?;
+        let id = media::bridge_id(args).map_err(str::to_owned)?;
+        let job = store.load(id).map_err(str::to_owned)?;
+        let p = self.local_media_provider(&job.provider_id).await?;
+        let client = NativeMediaTransport::new_local_provider(&p.id, &p.base_url, &p.auth_mode, &p.api_key).map_err(str::to_owned)?;
+        // Explicit local GET only; the completed job determines the exact route.
+        let file = client.download_result_file(&store, id).await.map_err(str::to_owned)?;
+        let outcome = if method == "mediaJobSave" {
+          let selected = rfd::AsyncFileDialog::new()
+            .set_title("Save media result — new file only")
+            .set_file_name(file.suggested_name())
+            .add_filter("Media", &[file.extension()])
+            .save_file().await;
+          if let Some(selected) = selected {
+            file.save_new(selected.path()).map_err(str::to_owned)?;
+            file.outcome("saved")
+          } else { file.outcome("cancelled") }
+        } else {
+          let cache = MediaPreviewCache::new(&data_dir.join("provider-media-previews")).map_err(str::to_owned)?;
+          let target = cache.store(&file).map_err(str::to_owned)?;
+          // Open only the native-created, fixed-extension cache file.
+          file.outcome(if open::that(&target).is_ok() { "previewed" } else { "preview_failed" })
+        };
+        serde_json::to_value(outcome).map_err(|_| "cannot encode media file outcome".into())
       }
       _ => Err("unsupported media method".into()),
     }

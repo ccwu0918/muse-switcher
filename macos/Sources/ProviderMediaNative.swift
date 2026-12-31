@@ -614,3 +614,127 @@ extension NativeMediaTransport{
     return (input,caps,summary)
   }
 }
+
+// Bounded result bytes never cross the desktop bridge. Only metadata about
+// explicit save/preview actions is returned. Native UI chooses the destination.
+struct NativeMediaFileOutcome:Codable {
+  let action:String
+  let mime:String
+  let byteCount:Int
+}
+struct NativeMediaCacheOutcome:Codable {
+  let removed:Int
+  let remaining:Int
+}
+struct NativeMediaResultFile:Sendable {
+  let mime:String
+  let fileExtension:String
+  private let bytes:Data
+  private let jobId:String
+
+  init(job:NativeMediaJob,response:NativeMediaResponse)throws{
+    try job.validate()
+    guard job.state=="succeeded",response.status==200,let mime=response.contentType else{throw MediaNativeError("complete media result unavailable")}
+    let isVideo=mediaVideo(job.operation)
+    let allowed=isVideo ? ["video/mp4"] : ["image/png","image/jpeg","image/webp"]
+    let limit=(isVideo ? 64 : 16)*mediaMiB
+    guard allowed.contains(mime),!response.body.isEmpty,response.body.count<=limit,mediaSignature(mime,response.body)
+    else{throw MediaNativeError("invalid result MIME, signature or size")}
+    switch mime {
+    case "image/png":fileExtension="png"
+    case "image/jpeg":fileExtension="jpg"
+    case "image/webp":fileExtension="webp"
+    case "video/mp4":fileExtension="mp4"
+    default:throw MediaNativeError("unsupported media result")
+    }
+    self.mime=mime;bytes=response.body;jobId=job.id
+  }
+  var suggestedName:String {"muse-"+jobId+"."+fileExtension}
+  var byteCount:Int {bytes.count}
+  func outcome(_ action:String)->NativeMediaFileOutcome {NativeMediaFileOutcome(action:action,mime:mime,byteCount:bytes.count)}
+  // Same-directory exclusive temp then hard-link; never overwrite and no
+  // fallback to unsafe truncate/rename. The picker, not IPC, supplies target.
+  func saveNew(to target:URL)throws {
+    guard target.isFileURL,target.path.hasPrefix("/"),target.pathExtension.lowercased()==fileExtension,
+      !target.lastPathComponent.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0)||$0.value==58})
+    else{throw MediaNativeError("save destination must have matching media extension")}
+    let tmp=target.deletingLastPathComponent().appendingPathComponent(".muse-media-"+UUID().uuidString+".part")
+    let fd=tmp.path.withCString{Darwin.open($0,O_WRONLY|O_CREAT|O_EXCL,mode_t(0o600))}
+    guard fd>=0 else{throw MediaNativeError("cannot create temporary media file")}
+    defer{_=tmp.path.withCString{Darwin.unlink($0)}}
+    let handle=FileHandle(fileDescriptor:fd,closeOnDealloc:true)
+    do{
+      try handle.write(contentsOf:bytes);try handle.synchronize();try handle.close()
+    }catch{
+      try? handle.close()
+      throw MediaNativeError("cannot write media file")
+    }
+    let linked=tmp.path.withCString{source in target.path.withCString{dest in Darwin.link(source,dest)}}
+    guard linked==0 else{throw MediaNativeError("cannot save media file: existing destination or unsupported filesystem")}
+  }
+}
+extension NativeMediaTransport {
+  func downloadResultFile(store:NativeMediaJobStore,id:String) async throws -> NativeMediaResultFile {
+    let job=try store.load(id)
+    let response=try await downloadJob(store:store,id:id)
+    return try NativeMediaResultFile(job:job,response:response)
+  }
+}
+private func nativePreviewName(_ name:String)->Bool{
+  guard name.hasPrefix("preview-") else{return false}
+  let pieces=name.dropFirst("preview-".count).split(separator:".",omittingEmptySubsequences:false)
+  guard pieces.count==2,pieces[0].utf8.count==32,["png","jpg","webp","mp4"].contains(String(pieces[1])) else{return false}
+  return pieces[0].utf8.allSatisfy{(48...57).contains($0)||(65...70).contains($0)||(97...102).contains($0)}
+}
+final class NativeMediaPreviewCache {
+  private let root:URL
+  init(root:URL)throws{
+    _=try NativeMediaJobStore(root:root) // private directory and symlink check
+    self.root=root
+  }
+  private func locked<T>(_ body:()throws->T)throws->T{
+    let lock=root.appendingPathComponent("preview-cache.lock")
+    let fd=lock.path.withCString{Darwin.open($0,O_WRONLY|O_CREAT|O_EXCL,mode_t(0o600))}
+    guard fd>=0 else{throw MediaNativeError("preview cache locked or unavailable")}
+    defer{_=Darwin.close(fd);_=lock.path.withCString{Darwin.unlink($0)}}
+    return try body()
+  }
+  private func entries()throws->[(URL,Int)]{
+    let files=try FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
+    guard files.count<=4096 else{throw MediaNativeError("preview cache directory entry limit")}
+    var entries:[(URL,Int)]=[]
+    for url in files where nativePreviewName(url.lastPathComponent){
+      let values=try url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
+      guard values.isRegularFile==true,values.isSymbolicLink != true,let size=values.fileSize,size>=0
+      else{throw MediaNativeError("unsafe preview cache entry")}
+      entries.append((url,size))
+    }
+    return entries
+  }
+  func store(_ file:NativeMediaResultFile)throws->URL{
+    try locked{
+      let entries=try entries()
+      var total=0
+      for (_,n) in entries{
+        let (value,overflow)=total.addingReportingOverflow(n)
+        guard !overflow else{throw MediaNativeError("preview cache size overflow")}
+        total=value
+      }
+      guard entries.count<8,total<=128*mediaMiB-file.byteCount else{throw MediaNativeError("preview cache full: clear preview cache explicitly")}
+      let name="preview-"+UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()+"."+file.fileExtension
+      let target=root.appendingPathComponent(name)
+      try file.saveNew(to:target)
+      return target
+    }
+  }
+  func clear()throws->NativeMediaCacheOutcome{
+    try locked{
+      let entries=try entries()
+      var removed=0,remaining=0
+      for (file,_) in entries{
+        do{try FileManager.default.removeItem(at:file);removed+=1}catch{remaining+=1}
+      }
+      return NativeMediaCacheOutcome(removed:removed,remaining:remaining)
+    }
+  }
+}

@@ -416,6 +416,9 @@ export function createNativeMediaJobApi(): NativeMediaJobApi {
     createDraft: input => invoke("mediaJobCreateDraft", input),
     submit: input => invoke("mediaJobSubmit", input),
     poll: id => invoke("mediaJobPoll", id),
+    save: id => invoke("mediaJobSave", id),
+    preview: id => invoke("mediaJobPreview", id),
+    clearPreviewCache: () => invoke("mediaJobClearPreviewCache"),
   };
 }
 

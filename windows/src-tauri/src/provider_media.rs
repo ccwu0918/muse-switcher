@@ -538,6 +538,132 @@ impl NativeMediaTransport {
 }
 
 
+// Result handling is deliberately native. Renderer may supply only a job ID;
+// neither the downloaded bytes nor the save/preview path are returned to IPC.
+const PREVIEW_MAX_FILES:usize=8;
+const PREVIEW_MAX_BYTES:u64=128*MIB as u64;
+const PREVIEW_EXTENSIONS:&[&str]=&["png","jpg","webp","mp4"];
+
+pub(crate) struct MediaResultFile {
+    mime:String,
+    extension:&'static str,
+    bytes:Vec<u8>,
+    job_id:String,
+}
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub(crate) struct MediaFileOutcome {
+    pub action:&'static str,
+    pub mime:String,
+    pub byte_count:usize,
+}
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub(crate) struct MediaCacheOutcome {
+    pub removed:usize,
+    pub remaining:usize,
+}
+impl MediaResultFile {
+    fn from_response(job:&MediaJobRecord,response:MediaResponse)->MediaResult<Self>{
+        job.validate()?;
+        if job.state!="succeeded" || response.status!=200{return Err("complete media result unavailable");}
+        let mime=response.content_type.ok_or("missing result MIME")?;
+        let kind=if is_video(&job.operation){ResponseKind::Video}else{ResponseKind::Image};
+        let limit=if kind==ResponseKind::Video{VIDEO_LIMIT}else{IMAGE_LIMIT};
+        if response.body.is_empty()||response.body.len()>limit||!valid_mime(kind,&mime)||!valid_signature(&mime,&response.body){
+            return Err("invalid result MIME, signature or size");
+        }
+        let extension=match mime.as_str(){"image/png"=>"png","image/jpeg"=>"jpg","image/webp"=>"webp","video/mp4"=>"mp4",_=>return Err("unsupported media result")};
+        Ok(Self{mime,extension,bytes:response.body,job_id:job.id.clone()})
+    }
+    pub(crate) fn extension(&self)->&'static str{self.extension}
+    pub(crate) fn suggested_name(&self)->String{format!("muse-{}.{}",self.job_id,self.extension)}
+    pub(crate) fn outcome(&self,action:&'static str)->MediaFileOutcome{
+        MediaFileOutcome{action,mime:self.mime.clone(),byte_count:self.bytes.len()}
+    }
+    /// Explicitly selected local destination only. Write then atomically publish
+    /// using a same-directory hard link, which never overwrites an existing file
+    /// or symlink. Unsupported filesystems fail closed, no unsafe fallback.
+    pub(crate) fn save_new(&self,target:&Path)->MediaResult<()>{
+        if !target.is_absolute() || !target.extension().and_then(|p|p.to_str()).is_some_and(|ext|ext.eq_ignore_ascii_case(self.extension)){
+            return Err("save destination must have matching media extension");
+        }
+        let name=target.file_name().and_then(|p|p.to_str()).ok_or("invalid save destination")?;
+        if name.chars().any(|c|c.is_control()||c==':'){return Err("invalid save filename");}
+        let parent=target.parent().ok_or("invalid save directory")?;
+        let tmp=parent.join(format!(".muse-media-{}.part",uuid::Uuid::new_v4().simple()));
+        let mut f=private_new_file(&tmp).map_err(|_|"cannot create temporary media file")?;
+        let result=(||{
+            f.write_all(&self.bytes).and_then(|_|f.sync_all()).map_err(|_|"cannot write media file")?;
+            drop(f);
+            fs::hard_link(&tmp,target).map_err(|_|"cannot save media file: existing destination or unsupported filesystem")?;
+            Ok(())
+        })();
+        let _=fs::remove_file(&tmp);
+        result
+    }
+}
+impl NativeMediaTransport {
+    pub(crate) async fn download_result_file(&self,store:&MediaJobStore,id:&str)->MediaResult<MediaResultFile>{
+        let job=store.load(id)?;
+        let response=self.download_job(store,id).await?;
+        MediaResultFile::from_response(&job,response)
+    }
+}
+fn is_preview_filename(name:&str)->bool{
+    let Some(name)=name.strip_prefix("preview-")else{return false};
+    let Some((id,ext))=name.split_once('.')else{return false};
+    id.len()==32&&id.bytes().all(|b|b.is_ascii_hexdigit())&&PREVIEW_EXTENSIONS.contains(&ext)
+}
+pub(crate) struct MediaPreviewCache{root:PathBuf}
+impl MediaPreviewCache{
+    pub(crate) fn new(root:&Path)->MediaResult<Self>{
+        // Separate private directory, same symlink/permission checks as job storage.
+        MediaJobStore::new(root)?;
+        Ok(Self{root:root.to_path_buf()})
+    }
+    fn lock(&self)->MediaResult<JobLock>{
+        let path=self.root.join("preview-cache.lock");
+        let file=private_new_file(&path).map_err(|_|"preview cache locked or unavailable")?;
+        Ok(JobLock{path,file:Some(file)})
+    }
+    fn entries(&self)->MediaResult<Vec<(PathBuf,u64)>>{
+        let mut files=Vec::new();
+        for (idx,entry) in fs::read_dir(&self.root).map_err(|_|"cannot inspect preview cache")?.enumerate(){
+            if idx>=4096{return Err("preview cache directory entry limit");}
+            let entry=entry.map_err(|_|"cannot inspect preview cache")?;
+            let path=entry.path();
+            let name=entry.file_name();
+            if !name.to_str().is_some_and(is_preview_filename){continue;}
+            let metadata=fs::symlink_metadata(&path).map_err(|_|"cannot inspect preview cache")?;
+            if !metadata.is_file()||metadata.file_type().is_symlink(){return Err("unsafe preview cache entry");}
+            files.push((path,metadata.len()));
+        }
+        Ok(files)
+    }
+    pub(crate) fn store(&self,file:&MediaResultFile)->MediaResult<PathBuf>{
+        let _lock=self.lock()?;
+        let entries=self.entries()?;
+        let size=entries.iter().try_fold(0u64,|acc,(_,n)|acc.checked_add(*n)).ok_or("preview cache size overflow")?;
+        if entries.len()>=PREVIEW_MAX_FILES||size.saturating_add(file.bytes.len() as u64)>PREVIEW_MAX_BYTES{
+            return Err("preview cache full: clear preview cache explicitly");
+        }
+        let target=self.root.join(format!("preview-{}.{}",uuid::Uuid::new_v4().simple(),file.extension()));
+        file.save_new(&target)?;
+        Ok(target)
+    }
+    pub(crate) fn clear(&self)->MediaResult<MediaCacheOutcome>{
+        let _lock=self.lock()?;
+        let entries=self.entries()?;
+        let mut removed=0;
+        let mut remaining=0;
+        for (path,_) in entries{
+            if fs::remove_file(path).is_ok(){removed+=1;}else{remaining+=1;}
+        }
+        Ok(MediaCacheOutcome{removed,remaining})
+    }
+}
+
 // Experimental desktop adapter: configured numeric HTTP loopback only.
 // No raw URL, key, method, remote ID or paths from the renderer.
 #[derive(Deserialize)]
@@ -929,6 +1055,90 @@ mod tests {
         assert!(wire.starts_with("post /v1/images/generations "));
         assert!(wire.contains("authorization: bearer fixture-not-a-real-key"));
         assert!(!wire.contains("\r\ncookie:"));
+    }
+
+    fn completed_image(base:&str)->MediaJobRecord{
+        let mut job=draft("image.generate");
+        job.state="succeeded".into();job.provider_origin=Some(origin(base).unwrap());job.result_path=Some("/v1/media/fixture.png".into());job
+    }
+    fn png_fixture()->Vec<u8>{use base64::{Engine as _,engine::general_purpose::STANDARD};STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQ6bsPAAJrAZJVXzQ1AAAAAElFTkSuQmCC").unwrap()}
+    fn fixture_result(status:u16,mime:&str,bytes:Vec<u8>)->MediaResponse{
+        MediaResponse{status,content_type:Some(mime.into()),retry_after:None,body:bytes}
+    }
+    #[test]
+    fn result_file_rejects_partial_http_wrong_mime_and_invalid_signature(){
+        let job=completed_image("http://127.0.0.1:1");
+        assert!(MediaResultFile::from_response(&job,fixture_result(206,"image/png",png_fixture())).is_err());
+        assert!(MediaResultFile::from_response(&job,fixture_result(302,"image/png",png_fixture())).is_err());
+        assert!(MediaResultFile::from_response(&job,fixture_result(200,"text/html",png_fixture())).is_err());
+        assert!(MediaResultFile::from_response(&job,fixture_result(200,"image/png",b"<html>".to_vec())).is_err());
+        assert!(MediaResultFile::from_response(&job,fixture_result(200,"video/mp4",b"0000ftyp".to_vec())).is_err());
+        let mut oversized=png_fixture();oversized.resize(IMAGE_LIMIT+1,0);
+        assert!(MediaResultFile::from_response(&job,fixture_result(200,"image/png",oversized)).is_err());
+        let file=MediaResultFile::from_response(&job,fixture_result(200,"image/png",png_fixture())).unwrap();
+        assert_eq!(file.extension(),"png");
+        assert_eq!(file.outcome("saved").byte_count,png_fixture().len());
+    }
+    #[test]
+    fn result_save_publishes_new_file_without_overwriting_or_wrong_extension(){
+        let dir=Temp::new();
+        let job=completed_image("http://127.0.0.1:1");
+        let file=MediaResultFile::from_response(&job,fixture_result(200,"image/png",png_fixture())).unwrap();
+        let target=dir.0.join("result.png");
+        file.save_new(&target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(),png_fixture());
+        let existing=dir.0.join("existing.png");fs::write(&existing,b"keep").unwrap();
+        assert!(file.save_new(&existing).is_err());
+        assert_eq!(fs::read(&existing).unwrap(),b"keep");
+        assert!(file.save_new(&dir.0.join("wrong.exe")).is_err());
+        assert!(!dir.0.join("wrong.exe").exists());
+        #[cfg(unix)] {
+            let alias=dir.0.join("alias.png");
+            std::os::unix::fs::symlink(&existing,&alias).unwrap();
+            assert!(file.save_new(&alias).is_err());
+            assert_eq!(fs::read(&existing).unwrap(),b"keep");
+        }
+        assert!(!fs::read_dir(&dir.0).unwrap().any(|e|e.unwrap().file_name().to_string_lossy().ends_with(".part")));
+    }
+    #[test]
+    fn preview_cache_is_bounded_and_clear_preserves_unrelated_files(){
+        let dir=Temp::new();
+        let cache=MediaPreviewCache::new(&dir.0).unwrap();
+        let job=completed_image("http://127.0.0.1:1");
+        let file=MediaResultFile::from_response(&job,fixture_result(200,"image/png",png_fixture())).unwrap();
+        let unrelated=dir.0.join("notes.txt");fs::write(&unrelated,b"keep").unwrap();
+        for _ in 0..PREVIEW_MAX_FILES{
+            let target=cache.store(&file).unwrap();
+            assert_eq!(fs::read(target).unwrap(),png_fixture());
+        }
+        assert!(cache.store(&file).is_err());
+        let result=cache.clear().unwrap();
+        assert_eq!(result.removed,PREVIEW_MAX_FILES);assert_eq!(result.remaining,0);
+        assert_eq!(fs::read(&unrelated).unwrap(),b"keep");
+        #[cfg(unix)] {
+            let alias=dir.0.join("preview-00000000000000000000000000000000.png");
+            std::os::unix::fs::symlink(&unrelated,&alias).unwrap();
+            assert!(cache.clear().is_err());assert_eq!(fs::read(&unrelated).unwrap(),b"keep");
+        }
+    }
+    #[tokio::test]
+    async fn result_download_uses_only_bound_completed_job_get(){
+        let bytes=png_fixture();
+        let (base,server)=fixture("200 OK",&format!("Content-Type: image/png\r\nContent-Length: {}\r\n",bytes.len()),bytes.clone());
+        let dir=Temp::new();let store=MediaJobStore::new(&dir.0).unwrap();
+        let d=draft("image.generate");store.create(&d).unwrap();
+        let sub=submitting(&d,&base);store.compare_and_set(&d,&sub).unwrap();
+        let done=completed_image(&base);store.compare_and_set(&sub,&done).unwrap();
+        let wrong=NativeMediaTransport::new_local_provider("fixture-provider","http://127.0.0.1:1","none","").unwrap();
+        assert!(wrong.download_result_file(&store,&d.id).await.is_err());
+        let native=NativeMediaTransport::new_local_provider("fixture-provider",&base,"bearer","fixture-not-a-real-key").unwrap();
+        let file=native.download_result_file(&store,&d.id).await.unwrap();
+        let target=dir.0.join("result.png");file.save_new(&target).unwrap();assert_eq!(fs::read(target).unwrap(),bytes);
+        let request=server.join().unwrap().to_ascii_lowercase();
+        assert!(request.starts_with("get /v1/media/fixture.png "));
+        assert!(request.contains("authorization: bearer fixture-not-a-real-key"));
+        assert!(bridge_id(&[serde_json::json!({"id":d.id,"path":"/tmp/result.png"})]).is_err());
+        assert!(dispatch_media_metadata(&dir.0,"mediaJobSave",&[serde_json::json!(done.id)]).is_err());
     }
 
 }
