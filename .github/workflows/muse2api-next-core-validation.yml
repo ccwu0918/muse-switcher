@@ -38,3 +38,103 @@ jobs:
       - name: Run native Commander and provider mock regressions
         working-directory: windows/src-tauri
         run: cargo test --all-targets -- --nocapture
+
+  windows-core:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      NO_PROXY: localhost,127.0.0.1,::1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri
+      - name: Frontend audit, typecheck and test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run audit:gate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:mobile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Native Windows regression with local API fixtures
+        shell: pwsh
+        working-directory: windows/src-tauri
+        run: |
+          cargo test --all-targets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  macos-core:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+      - name: Frontend audit, typecheck and test
+        run: |
+          npm ci
+          npm run audit:gate
+          npm run typecheck
+          npm test
+      - name: Build native Swift macOS app bundle
+        run: npm run build:app
+      - name: Compile native Swift transport smoke harness
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p validation-artifacts
+          arch="$(uname -m)"
+          swiftc -parse-as-library -target "${arch}-apple-macosx14.0" \
+            -framework AppKit -framework WebKit -framework Network -framework CryptoKit \
+            -framework UniformTypeIdentifiers -framework UserNotifications \
+            macos/Sources/Models.swift macos/Sources/CookieAndCrypto.swift \
+            macos/Sources/MuseScripts.swift macos/Sources/ExternalTransport.swift \
+            macos/Sources/GroupEngine.swift macos/Sources/GroupThreadHelper.swift \
+            macos/Sources/Updater.swift macos/Sources/NativeHudToast.swift \
+            macos/Sources/RelayService.swift macos/Sources/RelayVaultService.swift \
+            macos/Sources/UsageTracker.swift macos/Sources/MuseCodeManager.swift \
+            macos/Sources/MuseCodeProxy.swift macos/Sources/McpGatewayService.swift \
+            macos/Sources/LocalBridgeService.swift macos/Sources/AppController.swift \
+            tests/provider_native/ProviderNativeSmoke.swift -o "$RUNNER_TEMP/provider-native-smoke"
+      - name: Run Swift local provider transport against isolated fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          python3 tests/provider_native/provider_fixture.py --port-file "$fixture/port" --count-file "$fixture/counts" &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 50); do
+            if test -s "$fixture/port"; then break; fi
+            sleep 0.1
+          done
+          test -s "$fixture/port"
+          port="$(cat "$fixture/port")"
+          python3 - "$RUNNER_TEMP/provider-native-smoke" "$port" "$fixture/counts" <<'PY'
+          import json, pathlib, subprocess, sys
+          subprocess.run([sys.argv[1], "http://127.0.0.1:" + sys.argv[2] + "/v1"], check=True, timeout=60)
+          counts = json.loads(pathlib.Path(sys.argv[3]).read_text())
+          expected = {name: 1 for name in ("fixture-sse", "fixture-json", "fixture-400", "fixture-truncated")}
+          assert counts == expected, (counts, expected)
+          print("PASS exact one POST per local fixture; no replay")
+          PY

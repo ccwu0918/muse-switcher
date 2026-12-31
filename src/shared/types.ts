@@ -189,6 +189,11 @@ export interface ByokModelDayUsage {
   outputTokens: number;
   totalTokens: number;
   exactRequests: number;
+  /** Missing on older ledgers; remaining requests/tokens must stay unclassified. */
+  estimatedRequests?: number;
+  unknownRequests?: number;
+  exactTokens?: number;
+  estimatedTokens?: number;
 }
 
 export interface UsageDayBucket {

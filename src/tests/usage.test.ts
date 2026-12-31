@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   aggregateUsageLedger,
+  byokProvenance,
   estimateTextTokens,
   formatCompactTokens,
   usageSummaryToCsv,
@@ -195,4 +196,41 @@ test("aggregateUsageLedger builds 24-hour rolling hourly series and filters expi
   assert.equal(s24.hourlySeries[23].museEstimatedTokens, 500);
   assert.equal(s24.hourlySeries[23].byokTokens, 2000);
   assert.equal(s24.hourlySeries[23].totalTokens, 2500);
+});
+
+test("BYOK provenance keeps historical data unclassified and splits new request/token counts", () => {
+  const now = new Date(2026, 11, 19, 16, 20, 0);
+  const hour = Math.floor(now.getTime() / 3_600_000) * 3_600_000;
+  const key = "group_chat::p::m";
+  const identity = {source:"group_chat" as const, providerId:"p", providerName:"Fixture", model:"m"};
+  const legacy = {...identity, requests:3, exactRequests:1, inputTokens:40, outputTokens:20, totalTokens:60};
+  const newer = {...identity, requests:3, exactRequests:1, estimatedRequests:1, unknownRequests:1,
+    inputTokens:10, outputTokens:20, totalTokens:30, exactTokens:20, estimatedTokens:10};
+  const zeroLegacy = {...identity, providerId:"zero", requests:1, exactRequests:1, inputTokens:0, outputTokens:0, totalTokens:0};
+  const ledger: UsageLedger = {version:1, updatedAtMs:now.getTime(),
+    days:[{date:"2026-12-18", museAccounts:{}, byokModels:{[key]:legacy}},
+      {date:"2026-12-19", museAccounts:{}, byokModels:{[key]:newer, zero:zeroLegacy}}],
+    hours:[{hourStartMs:hour-3_600_000, museAccounts:{}, byokModels:{[key]:legacy}},
+      {hourStartMs:hour, museAccounts:{}, byokModels:{[key]:newer, zero:zeroLegacy}}]};
+  for (const range of ["all","24h"] as const) {
+    const summary = aggregateUsageLedger(ledger, range, now);
+    const row = summary.byokRows.find(r => r.key === key)!;
+    assert.deepEqual([row.requests, row.exactRequests, row.estimatedRequests, row.unknownRequests, row.unclassifiedRequests], [6,2,1,1,2]);
+    assert.deepEqual([row.totalTokens,row.exactTokens,row.estimatedTokens,row.unclassifiedTokens], [90,20,10,60]);
+    assert.equal(byokProvenance(row), "mixed");
+    assert.equal(byokProvenance(summary.byokRows.find(r=>r.key==="zero")!), "unclassified");
+    assert.equal(summary.byokUnclassifiedRequests, 3);
+    assert.equal(summary.byokExactTokens, 20);
+    assert.match(usageSummaryToCsv(summary), /,mixed,2,1,1,2,20,10,60/);
+  }
+});
+
+test("malformed historical counts cannot create negative or more-than-total classified usage", () => {
+  const now = new Date(2026, 11, 19, 16, 20, 0);
+  const ledger: UsageLedger = {version:1,updatedAtMs:now.getTime(),days:[{date:"2026-12-19",museAccounts:{},
+    byokModels:{bad:{source:"muse_code",providerId:"bad",providerName:"Fixture",model:"m",requests:2,exactRequests:9,
+      estimatedRequests:99,unknownRequests:9,inputTokens:3,outputTokens:2,totalTokens:5,exactTokens:99,estimatedTokens:20}}}]};
+  const row = aggregateUsageLedger(ledger,"today",now).byokRows[0];
+  assert.deepEqual([row.exactRequests,row.estimatedRequests,row.unknownRequests,row.unclassifiedRequests],[2,0,0,0]);
+  assert.deepEqual([row.exactTokens,row.estimatedTokens,row.unclassifiedTokens],[5,0,0]);
 });

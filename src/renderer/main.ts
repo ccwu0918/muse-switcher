@@ -112,10 +112,12 @@ import {
 } from "../shared/whats-new";
 import {
   aggregateUsageLedger,
+  byokProvenance,
   formatCompactTokens,
   usageSummaryToCsv,
   type UsageRange,
 } from "../shared/usage";
+import { modelProbeFromResult, modelProbeHealth, type ProviderModelProbe } from "../shared/providerHealth";
 import type {
   AccountBotState,
   AppSection,
@@ -167,6 +169,9 @@ import { BRAND_LOGO_SVG, ICO } from "./icons";
 
 const api: MuseDesktopApi = createNativeMuseApi();
 let snapshot: ManagerSnapshot | null = null;
+// Session only: never saved in a provider record, backup, or usage ledger.
+const manualModelProbes = new Map<string, { revision: number; probe: ProviderModelProbe }>();
+const modelProbesInFlight = new Set<string>();
 let localToast: { text: string; isError: boolean } | null = null;
 let dismissedSnapshotNotice: string | null = null;
 let lastSeenSnapshotNotice: string | null = null;
@@ -4471,6 +4476,23 @@ function renderSubViewNotice(): string {
   return "";
 }
 
+/** A model-list probe is not proof of generation, media, or quota health. */
+function renderModelProbeBadge(provider: MuseCodeProviderRecord): string {
+  const entry = manualModelProbes.get(provider.id);
+  const probe = entry?.revision === provider.updatedAtMs ? entry.probe : undefined;
+  const state = modelProbeHealth(probe, Date.now());
+  const labels = {
+    healthy: bi("模型列表可达", "Models reachable"),
+    auth_required: bi("需要授权", "Auth required"),
+    rate_limited: bi("请求受限", "Rate limited"),
+    degraded: bi("连接异常", "Probe failed"),
+    stale: bi("检测结果已过期", "Probe stale"),
+    unknown: bi("尚未检测", "Not tested"),
+  };
+  const detail = probe ? [probe.status !== null ? "HTTP " + probe.status : "", probe.latencyMs !== null ? probe.latencyMs + " ms" : "", new Date(probe.observedAtMs).toLocaleTimeString()].filter(Boolean).join(" · ") : "";
+  return `<span class="pill ${state === "healthy" ? "ok" : ""}" title="${esc(detail || bi("仅依据手动模型列表检测", "Manual model-list probe only"))}">${esc(labels[state])}</span>${detail ? `<span class="hint-text">${esc(detail)}</span>` : ""}`;
+}
+
 function renderMuseCodeStage(): string {
   if (!snapshot) return `<main class="stage"></main>`;
   const providers = snapshot.museCodeProviders || [];
@@ -4533,7 +4555,7 @@ function renderMuseCodeStage(): string {
               <div class="row" style="gap:6px;flex-wrap:wrap">
                 <span style="font-weight:750;font-size:14px">${esc(p.name)}</span>
                 ${presetMeta ? `<span class="pill">${esc(bi(presetMeta.labelZh, presetMeta.labelEn))}</span>` : ""}
-                ${p.lastLatencyMs ? `<span class="pill ok">${p.lastLatencyMs}ms</span>` : ""}
+                ${renderModelProbeBadge(p)}
               </div>
               <div class="hint-text" style="margin-top:4px;word-break:break-all;font-family:var(--mono);font-size:11.5px">${esc(p.baseUrl)}</div>
             </div>
@@ -4547,7 +4569,7 @@ function renderMuseCodeStage(): string {
             <button class="btn sm ${active ? "" : "primary"}" data-mc-apply="${esc(p.id)}" ${active ? "disabled" : ""}>
               ${active ? bi("✓ 当前正在使用", "✓ Active") : bi("立即启用", "Activate")}
             </button>
-            <button class="btn sm" data-mc-test="${esc(p.id)}">${ICO.zap} ${bi("测速/拉模型", "Test & Fetch")}</button>
+            <button class="btn sm" data-mc-test="${esc(p.id)}" ${modelProbesInFlight.has(p.id) ? "disabled" : ""}>${ICO.zap} ${modelProbesInFlight.has(p.id) ? bi("检测中", "Testing…") : bi("测速/拉模型", "Test & Fetch")}</button>
             <button class="btn sm" data-mc-sync-group="${esc(p.id)}" title="${bi("一键同步到群聊室外部 Agent，可在群里直接 @ 它", "Sync to Group Chat external agents")}">${ICO.groups} ${bi("同步到群聊", "Add to Group")}</button>
             <button class="btn sm" data-mc-edit="${esc(p.id)}">${bi("编辑", "Edit")}</button>
             <button class="btn sm danger" data-mc-del="${esc(p.id)}">${bi("删除", "Delete")}</button>
@@ -5252,12 +5274,13 @@ function renderUsageStage(): string {
     summary.byokRows.length > 0
       ? summary.byokRows
           .map((row, idx) => {
-            const accBadge =
-              row.exactRequests === row.requests
-                ? `<span class="pill ok">${bi("精确", "Exact")}</span>`
-                : row.exactRequests > 0
-                  ? `<span class="pill">${bi("混合", "Mixed")}</span>`
-                  : `<span class="pill">${bi("估算", "Est.")}</span>`;
+            const provenance = byokProvenance(row);
+            const provenanceLabels = {
+              exact: bi("精确请求", "Exact requests"), estimated: bi("估算", "Estimated"),
+              unknown: bi("用量未知", "Unknown usage"), unclassified: bi("来源未分类", "Unclassified"),
+              mixed: bi("混合", "Mixed"),
+            };
+            const accBadge = `<span class="pill ${provenance === "exact" ? "ok" : ""}">${esc(provenanceLabels[provenance])}</span>`;
             const srcBadge =
               row.source === "muse_code"
                 ? `<span class="pill">Muse Code</span>`
@@ -5280,6 +5303,7 @@ function renderUsageStage(): string {
                   <div style="text-align:right">
                     <div class="hint-text" style="font-size:11px">${bi("请求数", "Requests")}</div>
                     <strong style="font-family:var(--mono)">${row.requests}</strong>
+                    <div class="hint-text" style="font-size:10.5px">${bi("精确 / 估算 / 未知 / 未分类", "Exact / Est. / Unknown / Unclassified")}: ${row.exactRequests} / ${row.estimatedRequests} / ${row.unknownRequests} / ${row.unclassifiedRequests}</div>
                   </div>
                   <div style="text-align:right">
                     <div class="hint-text" style="font-size:11px">${bi("输入 / 输出", "In / Out")}</div>
@@ -5292,6 +5316,7 @@ function renderUsageStage(): string {
                   <div style="text-align:right;min-width:78px">
                     <div class="hint-text" style="font-size:11px">${bi("总 Token", "Total")}</div>
                     <strong style="font-family:var(--mono);color:var(--accent)">${formatCompactTokens(row.totalTokens)}</strong>
+                    <div class="hint-text" style="font-size:10.5px">${bi("精确 / 估算 / 未分类", "Exact / Est. / Unclassified")}: ${formatCompactTokens(row.exactTokens)} / ${formatCompactTokens(row.estimatedTokens)} / ${formatCompactTokens(row.unclassifiedTokens)}</div>
                   </div>
                 </div>
               </div>
@@ -5535,9 +5560,19 @@ function renderUsageStage(): string {
                   <div>
                     <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:4px">
                       <div style="font-weight:650;font-size:13px">${bi("站外 BYOK 用量（按供应商 / 模型）", "External BYOK Usage (By Provider & Model)")}</div>
-                      <span class="pill ok">${summary.byokExactRequests}/${summary.byokTotalRequests} ${bi("精确", "exact")}</span>
+                      <span class="pill">${summary.byokExactRequests}/${summary.byokTotalRequests} ${bi("精确请求", "exact requests")}</span>
+                    </div>
+                    <div class="hint-text" style="font-size:11.5px;margin-bottom:6px">
+                      ${bi("精确 / 估算 / 未知 / 未分类请求", "Exact / estimated / unknown / unclassified requests")}: ${summary.byokExactRequests} / ${summary.byokEstimatedRequests} / ${summary.byokUnknownRequests} / ${summary.byokUnclassifiedRequests}.
+                      ${bi("旧记录缺少来源明细的部分保留为未分类。", "Historical records without source details remain unclassified.")}
                     </div>
                     ${byokRowsHtml}
+                    ${(snapshot.museCodeProviders || []).length ? `
+                      <div style="margin-top:14px">
+                        <div style="font-weight:650;font-size:13px">${bi("供应商模型列表检测", "Provider model-list probes")}</div>
+                        <div class="hint-text" style="font-size:11.5px;margin:4px 0">${bi("仅显示本次应用会话中手动测速结果；不代表生成请求成功率，不计入用量，也不自动探测。", "Manual probes from this app session only; not generation success rate, not metered, and no automatic probes.")}</div>
+                        ${(snapshot.museCodeProviders || []).map(p => `<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px"><strong>${esc(p.name)}</strong>${renderModelProbeBadge(p)}</div>`).join("")}
+                      </div>` : ""}
                   </div>
                 `
             }
@@ -12467,15 +12502,32 @@ function bindEvents(): void {
     document.querySelectorAll<HTMLElement>("[data-mc-test]").forEach((el) => {
       el.onclick = () => {
         const rec = (snapshot?.museCodeProviders || []).find((p) => p.id === el.dataset.mcTest);
-        if (!rec) return;
+        if (!rec || modelProbesInFlight.has(rec.id)) return;
+        modelProbesInFlight.add(rec.id);
+        manualModelProbes.delete(rec.id);
+        render();
         void runAction(async () => {
-          const res = await api.testMuseCodeProvider({
-            id: rec.id,
-            baseUrl: rec.baseUrl,
-            apiKey: rec.apiKey,
-            authMode: rec.authMode,
-          });
-          showToast(res.message, !res.ok);
+          try {
+            const res = await api.testMuseCodeProvider({
+              id: rec.id,
+              baseUrl: rec.baseUrl,
+              apiKey: rec.apiKey,
+              authMode: rec.authMode,
+            });
+            const observed = modelProbeFromResult(res, Date.now());
+            // Native may advance updatedAtMs. Ignore results for an edited/deleted provider.
+            const fresh = (await api.getSnapshot()).museCodeProviders?.find(p => p.id === rec.id);
+            if (fresh && fresh.baseUrl === rec.baseUrl && fresh.apiKey === rec.apiKey &&
+                fresh.authMode === rec.authMode && fresh.model === rec.model) {
+              manualModelProbes.set(rec.id, {revision: fresh.updatedAtMs, probe: observed});
+            } else {
+              manualModelProbes.delete(rec.id);
+            }
+            showToast(res.message, !res.ok);
+          } finally {
+            modelProbesInFlight.delete(rec.id);
+            render();
+          }
         });
       };
     });

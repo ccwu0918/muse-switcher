@@ -214,7 +214,12 @@ final class UsageTracker: @unchecked Sendable {
     let key = "\(source)::\(providerId)::\(cleanModel)"
     let inp = max(0, inputTokens)
     let out = max(0, outputTokens)
-    let tot = max(inp + out, max(0, totalTokens))
+    // Saturate at Int64.max rather than trapping on a malformed provider usage total.
+    func addTokens(_ a: Int64, _ b: Int64) -> Int64 {
+      let (sum, overflow) = max(0, a).addingReportingOverflow(max(0, b))
+      return overflow ? Int64.max : sum
+    }
+    let tot = max(addTokens(inp, out), max(0, totalTokens))
     lock.lock()
     defer { lock.unlock() }
     let idx = ensureTodayIndexLocked()
@@ -231,10 +236,18 @@ final class UsageTracker: @unchecked Sendable {
     )
     if !providerName.isEmpty { rec.providerName = providerName }
     rec.requests += 1
-    rec.inputTokens += inp
-    rec.outputTokens += out
-    rec.totalTokens += tot
-    if exact { rec.exactRequests += 1 }
+    rec.inputTokens = addTokens(rec.inputTokens, inp)
+    rec.outputTokens = addTokens(rec.outputTokens, out)
+    rec.totalTokens = addTokens(rec.totalTokens, tot)
+    if tot == 0 {
+      rec.unknownRequests = (rec.unknownRequests ?? 0) + 1
+    } else if exact {
+      rec.exactRequests += 1
+      rec.exactTokens = addTokens(rec.exactTokens ?? 0, tot)
+    } else {
+      rec.estimatedRequests = (rec.estimatedRequests ?? 0) + 1
+      rec.estimatedTokens = addTokens(rec.estimatedTokens ?? 0, tot)
+    }
     ledger.days[idx].byokModels[key] = rec
 
     let hIdx = ensureCurrentHourIndexLocked()
@@ -251,10 +264,18 @@ final class UsageTracker: @unchecked Sendable {
     )
     if !providerName.isEmpty { hRec.providerName = providerName }
     hRec.requests += 1
-    hRec.inputTokens += inp
-    hRec.outputTokens += out
-    hRec.totalTokens += tot
-    if exact { hRec.exactRequests += 1 }
+    hRec.inputTokens = addTokens(hRec.inputTokens, inp)
+    hRec.outputTokens = addTokens(hRec.outputTokens, out)
+    hRec.totalTokens = addTokens(hRec.totalTokens, tot)
+    if tot == 0 {
+      hRec.unknownRequests = (hRec.unknownRequests ?? 0) + 1
+    } else if exact {
+      hRec.exactRequests += 1
+      hRec.exactTokens = addTokens(hRec.exactTokens ?? 0, tot)
+    } else {
+      hRec.estimatedRequests = (hRec.estimatedRequests ?? 0) + 1
+      hRec.estimatedTokens = addTokens(hRec.estimatedTokens ?? 0, tot)
+    }
     ledger.hours?[hIdx].byokModels[key] = hRec
     scheduleSaveLocked()
   }

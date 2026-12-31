@@ -1047,6 +1047,11 @@ struct ByokModelDayUsage: Codable, Equatable {
   var outputTokens: Int64
   var totalTokens: Int64
   var exactRequests: Int
+  // Optional for backwards-compatible decoding of historical ledgers.
+  var estimatedRequests: Int? = nil
+  var unknownRequests: Int? = nil
+  var exactTokens: Int64? = nil
+  var estimatedTokens: Int64? = nil
 }
 
 struct UsageDayBucket: Codable, Equatable {

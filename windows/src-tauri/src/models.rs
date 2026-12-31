@@ -993,6 +993,15 @@ pub struct ByokModelDayUsage {
   pub total_tokens: u64,
   #[serde(default)]
   pub exact_requests: u64,
+  // Missing in historical ledgers; zero leaves those requests/tokens unclassified.
+  #[serde(default)]
+  pub estimated_requests: u64,
+  #[serde(default)]
+  pub unknown_requests: u64,
+  #[serde(default)]
+  pub exact_tokens: u64,
+  #[serde(default)]
+  pub estimated_tokens: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

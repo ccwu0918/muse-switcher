@@ -142,3 +142,30 @@ export function summarizeProviderHealth(
     mediaRequests: rows.filter(x => x.source === "media").length,
   };
 }
+
+/** User-initiated GET /models result only. It is not generation health or a billable request. */
+export interface ProviderModelProbe {
+  observedAtMs: number;
+  ok: boolean;
+  status: number | null;
+  latencyMs: number | null;
+}
+export function modelProbeFromResult(
+  result: { ok: boolean; latencyMs: number; statusCode: number | null },
+  observedAtMs: number,
+): ProviderModelProbe {
+  if (count(observedAtMs) === null) throw new Error("invalid probe timestamp");
+  const status = count(result.statusCode);
+  const httpStatus = status !== null && status >= 100 && status <= 599 ? status : null;
+  return { observedAtMs, ok: result.ok === true && httpStatus !== null && httpStatus >= 200 && httpStatus < 300,
+    status: httpStatus, latencyMs: count(result.latencyMs) };
+}
+export function modelProbeHealth(probe: ProviderModelProbe | undefined, nowMs: number, staleAfterMs = 300_000): HealthState {
+  if (!probe || count(nowMs) === null || count(staleAfterMs) === null || staleAfterMs < 1 ||
+      probe.observedAtMs > nowMs || count(probe.observedAtMs) === null) return "unknown";
+  if (nowMs - probe.observedAtMs > staleAfterMs) return "stale";
+  if (probe.ok) return "healthy";
+  if (probe.status === 401 || probe.status === 403) return "auth_required";
+  if (probe.status === 429) return "rate_limited";
+  return "degraded";
+}

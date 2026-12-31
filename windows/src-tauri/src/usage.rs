@@ -287,7 +287,7 @@ impl UsageTracker {
       model.trim().to_string()
     };
     let key = format!("{}::{}::{}", source, provider_id, clean_model);
-    let tot = usage.total_tokens.max(usage.input_tokens + usage.output_tokens);
+    let tot = usage.total_tokens.max(usage.input_tokens.saturating_add(usage.output_tokens));
     let Ok(mut ledger) = self.ledger.lock() else {
       return;
     };
@@ -310,16 +310,26 @@ impl UsageTracker {
           output_tokens: 0,
           total_tokens: 0,
           exact_requests: 0,
+          estimated_requests: 0,
+          unknown_requests: 0,
+          exact_tokens: 0,
+          estimated_tokens: 0,
         });
       if !provider_name.is_empty() {
         rec.provider_name = provider_name.to_string();
       }
       rec.requests += 1;
-      rec.input_tokens += usage.input_tokens;
-      rec.output_tokens += usage.output_tokens;
-      rec.total_tokens += tot;
-      if usage.exact {
+      rec.input_tokens = rec.input_tokens.saturating_add(usage.input_tokens);
+      rec.output_tokens = rec.output_tokens.saturating_add(usage.output_tokens);
+      rec.total_tokens = rec.total_tokens.saturating_add(tot);
+      if tot == 0 {
+        rec.unknown_requests += 1;
+      } else if usage.exact {
         rec.exact_requests += 1;
+        rec.exact_tokens = rec.exact_tokens.saturating_add(tot);
+      } else {
+        rec.estimated_requests += 1;
+        rec.estimated_tokens = rec.estimated_tokens.saturating_add(tot);
       }
     }
     let h_idx = Self::ensure_current_hour_idx(&mut ledger);
@@ -340,16 +350,26 @@ impl UsageTracker {
         output_tokens: 0,
         total_tokens: 0,
         exact_requests: 0,
+        estimated_requests: 0,
+        unknown_requests: 0,
+        exact_tokens: 0,
+        estimated_tokens: 0,
       });
     if !provider_name.is_empty() {
       h_rec.provider_name = provider_name.to_string();
     }
     h_rec.requests += 1;
-    h_rec.input_tokens += usage.input_tokens;
-    h_rec.output_tokens += usage.output_tokens;
-    h_rec.total_tokens += tot;
-    if usage.exact {
+    h_rec.input_tokens = h_rec.input_tokens.saturating_add(usage.input_tokens);
+    h_rec.output_tokens = h_rec.output_tokens.saturating_add(usage.output_tokens);
+    h_rec.total_tokens = h_rec.total_tokens.saturating_add(tot);
+    if tot == 0 {
+      h_rec.unknown_requests += 1;
+    } else if usage.exact {
       h_rec.exact_requests += 1;
+      h_rec.exact_tokens = h_rec.exact_tokens.saturating_add(tot);
+    } else {
+      h_rec.estimated_requests += 1;
+      h_rec.estimated_tokens = h_rec.estimated_tokens.saturating_add(tot);
     }
     self.persist(&mut ledger);
   }
@@ -411,6 +431,41 @@ mod tests {
   fn date_key_formats_known_epoch() {
     assert_eq!(date_key_from_unix_secs(0), "1970-01-01");
     assert_eq!(date_key_from_unix_secs(1_734_393_600), "2024-12-17");
+  }
+
+  #[test]
+  fn byok_provenance_preserves_legacy_and_classifies_new_daily_hourly_records() {
+    let old: ByokModelDayUsage = serde_json::from_value(serde_json::json!({
+      "source":"group_chat","providerId":"p","providerName":"Fixture","model":"m",
+      "requests":3,"inputTokens":10,"outputTokens":20,"totalTokens":30,"exactRequests":1
+    })).unwrap();
+    assert_eq!(old.estimated_requests, 0);
+    assert_eq!(old.unknown_requests, 0);
+    assert_eq!(old.exact_tokens, 0);
+    let dir = std::env::temp_dir().join(format!("muse-usage-provenance-{}", now_ms()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut legacy = UsageLedger::default();
+    let day = UsageTracker::ensure_today_idx(&mut legacy);
+    legacy.days[day].byok_models.insert("group_chat::p::m".to_string(), old.clone());
+    let hour = UsageTracker::ensure_current_hour_idx(&mut legacy);
+    legacy.hours[hour].byok_models.insert("group_chat::p::m".to_string(), old);
+    fs::write(dir.join("usage-ledger.json"), serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let tracker = UsageTracker::new(&dir);
+    for (tokens, exact) in [(20, true), (11, false), (0, true)] {
+      tracker.record_byok("group_chat", "p", "Fixture", "m", ExternalApiUsage {
+        input_tokens: tokens, output_tokens: 0, total_tokens: tokens, exact,
+      });
+    }
+    let snap = tracker.snapshot();
+    for row in snap.days.iter().map(|x| &x.byok_models).chain(snap.hours.iter().map(|x| &x.byok_models)) {
+      let b = row.get("group_chat::p::m").unwrap();
+      assert_eq!((b.requests, b.exact_requests, b.estimated_requests, b.unknown_requests), (6, 2, 1, 1));
+      assert_eq!((b.total_tokens, b.exact_tokens, b.estimated_tokens), (61, 20, 11));
+    }
+    drop(tracker);
+    let persisted = UsageTracker::new(&dir).snapshot();
+    assert_eq!(persisted.days.last().unwrap().byok_models["group_chat::p::m"].unknown_requests, 1);
+    let _ = fs::remove_dir_all(&dir);
   }
 
   #[test]

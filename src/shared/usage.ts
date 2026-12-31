@@ -30,6 +30,12 @@ export interface AggregatedByokUsageRow {
   outputTokens: number;
   totalTokens: number;
   exactRequests: number;
+  estimatedRequests: number;
+  unknownRequests: number;
+  unclassifiedRequests: number;
+  exactTokens: number;
+  estimatedTokens: number;
+  unclassifiedTokens: number;
 }
 
 export interface HourlyUsagePoint {
@@ -59,6 +65,12 @@ export interface UsageSummary {
   museTotalQuotaDeltaPercent: number;
   byokTotalRequests: number;
   byokExactRequests: number;
+  byokEstimatedRequests: number;
+  byokUnknownRequests: number;
+  byokUnclassifiedRequests: number;
+  byokExactTokens: number;
+  byokEstimatedTokens: number;
+  byokUnclassifiedTokens: number;
   byokInputTokens: number;
   byokOutputTokens: number;
   byokTotalTokens: number;
@@ -75,6 +87,30 @@ export interface UsageSummary {
 }
 
 const HOUR_MS = 3_600_000;
+const validCount = (value: unknown): number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+
+/** Existing ledgers only recorded exactRequests; never guess the remaining categories. */
+export function byokProvenance(row: Pick<AggregatedByokUsageRow, "requests" | "exactRequests" | "estimatedRequests" | "unknownRequests" | "unclassifiedRequests">):
+  "exact" | "estimated" | "unknown" | "unclassified" | "mixed" {
+  if (!row.requests || row.unclassifiedRequests === row.requests) return "unclassified";
+  if (row.exactRequests === row.requests) return "exact";
+  if (row.estimatedRequests === row.requests) return "estimated";
+  if (row.unknownRequests === row.requests) return "unknown";
+  return "mixed";
+}
+function normalizedByokCounts(row: ByokModelDayUsage, total: number) {
+  const requests = validCount(row.requests);
+  // Zero total usage cannot establish an exact token count, even in old data.
+  const exactRequests = total > 0 ? Math.min(requests, validCount(row.exactRequests)) : 0;
+  const estimatedRequests = total > 0 ? Math.min(requests - exactRequests, validCount(row.estimatedRequests)) : 0;
+  const unknownRequests = Math.min(requests - exactRequests - estimatedRequests, validCount(row.unknownRequests));
+  const exactTokens = exactRequests > 0 ? Math.min(total, validCount(row.exactTokens)) : 0;
+  const estimatedTokens = estimatedRequests > 0 ? Math.min(total - exactTokens, validCount(row.estimatedTokens)) : 0;
+  return { requests, exactRequests, estimatedRequests, unknownRequests,
+    unclassifiedRequests: requests - exactRequests - estimatedRequests - unknownRequests,
+    exactTokens, estimatedTokens, unclassifiedTokens: total - exactTokens - estimatedTokens };
+}
 
 /**
  * Lightweight BPE-approximate token estimator for mixed CJK + Latin text.
@@ -180,6 +216,10 @@ function buildRolling24hSeries(
             outputTokens: (prev.outputTokens || 0) + (rec.outputTokens || 0),
             totalTokens: (prev.totalTokens || 0) + (rec.totalTokens || 0),
             exactRequests: (prev.exactRequests || 0) + (rec.exactRequests || 0),
+            estimatedRequests: (prev.estimatedRequests || 0) + (rec.estimatedRequests || 0),
+            unknownRequests: (prev.unknownRequests || 0) + (rec.unknownRequests || 0),
+            exactTokens: (prev.exactTokens || 0) + (rec.exactTokens || 0),
+            estimatedTokens: (prev.estimatedTokens || 0) + (rec.estimatedTokens || 0),
           };
         } else {
           existing.byokModels[k] = { ...rec };
@@ -313,11 +353,12 @@ export function aggregateUsageLedger(
     }
 
     for (const [key, rec] of Object.entries<ByokModelDayUsage>(byokModels || {})) {
-      const reqs = Math.max(0, rec.requests || 0);
-      const exactReqs = Math.max(0, rec.exactRequests || 0);
-      const inp = Math.max(0, rec.inputTokens || 0);
-      const out = Math.max(0, rec.outputTokens || 0);
-      const tot = Math.max(inp + out, rec.totalTokens || 0);
+      const inp = validCount(rec.inputTokens);
+      const out = validCount(rec.outputTokens);
+      const tot = Math.max(validCount(inp + out), validCount(rec.totalTokens), inp, out);
+      const provenance = normalizedByokCounts(rec, tot);
+      const reqs = provenance.requests;
+      const exactReqs = provenance.exactRequests;
       bucketByokTok += tot;
       bucketByokReq += reqs;
       byokTotalRequests += reqs;
@@ -331,6 +372,12 @@ export function aggregateUsageLedger(
         existing.providerName = rec.providerName || existing.providerName;
         existing.requests += reqs;
         existing.exactRequests += exactReqs;
+        existing.estimatedRequests += provenance.estimatedRequests;
+        existing.unknownRequests += provenance.unknownRequests;
+        existing.unclassifiedRequests += provenance.unclassifiedRequests;
+        existing.exactTokens += provenance.exactTokens;
+        existing.estimatedTokens += provenance.estimatedTokens;
+        existing.unclassifiedTokens += provenance.unclassifiedTokens;
         existing.inputTokens += inp;
         existing.outputTokens += out;
         existing.totalTokens += tot;
@@ -341,11 +388,10 @@ export function aggregateUsageLedger(
           providerId: rec.providerId,
           providerName: rec.providerName || rec.providerId,
           model: rec.model || "default",
-          requests: reqs,
           inputTokens: inp,
           outputTokens: out,
           totalTokens: tot,
-          exactRequests: exactReqs,
+          ...provenance,
         });
       }
     }
@@ -417,7 +463,12 @@ export function aggregateUsageLedger(
     museTotalQuotaDeltaPercent,
     byokTotalRequests,
     byokExactRequests,
-    byokInputTokens,
+    byokEstimatedRequests: byokRows.reduce((n, r) => n + r.estimatedRequests, 0),
+    byokUnknownRequests: byokRows.reduce((n, r) => n + r.unknownRequests, 0),
+    byokUnclassifiedRequests: byokRows.reduce((n, r) => n + r.unclassifiedRequests, 0),
+    byokExactTokens: byokRows.reduce((n, r) => n + r.exactTokens, 0),
+    byokEstimatedTokens: byokRows.reduce((n, r) => n + r.estimatedTokens, 0),
+    byokUnclassifiedTokens: byokRows.reduce((n, r) => n + r.unclassifiedTokens, 0),    byokInputTokens,
     byokOutputTokens,
     byokTotalTokens,
     museRows,
@@ -433,7 +484,7 @@ export function usageSummaryToCsv(summary: UsageSummary): string {
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const lines: string[] = [
-    "category,source,name,model_or_id,turns_or_requests,input_tokens,output_tokens,total_tokens,quota_delta_pct,accuracy",
+    "category,source,name,model_or_id,turns_or_requests,input_tokens,output_tokens,total_tokens,quota_delta_pct,accuracy,exact_requests,estimated_requests,unknown_requests,unclassified_requests,exact_tokens,estimated_tokens,unclassified_tokens",
   ];
   for (const m of summary.museRows) {
     lines.push(
@@ -447,7 +498,7 @@ export function usageSummaryToCsv(summary: UsageSummary): string {
         m.estimatedOutputTokens,
         m.estimatedTotalTokens,
         m.quotaDeltaPercent,
-        "estimated",
+        "estimated", "", "", "", "", "", "", "",
       ]
         .map(escCsv)
         .join(",")
@@ -465,7 +516,9 @@ export function usageSummaryToCsv(summary: UsageSummary): string {
         b.outputTokens,
         b.totalTokens,
         "",
-        b.exactRequests === b.requests ? "exact" : b.exactRequests > 0 ? "mixed" : "estimated",
+        byokProvenance(b),
+        b.exactRequests, b.estimatedRequests, b.unknownRequests, b.unclassifiedRequests,
+        b.exactTokens, b.estimatedTokens, b.unclassifiedTokens,
       ]
         .map(escCsv)
         .join(",")

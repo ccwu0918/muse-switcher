@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { appendObservation, classifyTokenUsage, observationFrom, summarizeProviderHealth } from "../shared/providerHealth";
+import { appendObservation, classifyTokenUsage, observationFrom, summarizeProviderHealth, modelProbeFromResult, modelProbeHealth,
+} from "../shared/providerHealth";
 import type { ProviderObservation } from "../shared/providerHealth";
 
 const exact = classifyTokenUsage({input:2, output:3, total:5}, false);
@@ -48,4 +49,18 @@ test("auth, stale, unknown and p95 are explicitly distinguished", () => {
   const rows=[base(),base({requestId:"r2",latencyMs:400,firstTokenMs:35,observedAtMs:1200})];
   const s=summarizeProviderHealth(rows,"p1",1300);
   assert.equal(s.state,"healthy");assert.equal(s.latencyP95Ms,400);assert.equal(s.firstTokenP95Ms,35);
+});
+
+test("manual model probe has separate bounded metadata, stale state and HTTP classification", () => {
+  const raw = {ok:true,latencyMs:32,statusCode:200,message:"arbitrary body",apiKey:"synthetic-secret"};
+  const good = modelProbeFromResult(raw,1000);
+  assert.deepEqual(good,{observedAtMs:1000,ok:true,status:200,latencyMs:32});
+  assert.equal(modelProbeHealth(good,1001),"healthy");
+  assert.equal(modelProbeHealth(good,301001),"stale");
+  assert.equal(modelProbeHealth(good,500),"unknown");
+  assert.equal(modelProbeHealth(undefined,1001),"unknown");
+  for (const [status,state] of [[401,"auth_required"],[403,"auth_required"],[429,"rate_limited"],[503,"degraded"],[null,"degraded"]] as const) {
+    assert.equal(modelProbeHealth(modelProbeFromResult({ok:false,latencyMs:1,statusCode:status},1000),1001),state);
+  }
+  assert.equal(modelProbeHealth(modelProbeFromResult({ok:true,latencyMs:1,statusCode:503},1000),1001),"degraded");
 });
