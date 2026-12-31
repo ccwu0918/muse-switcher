@@ -168,7 +168,7 @@ export function createMediaPanel(api:DesktopMediaApi) {
         if(wait>0)info.append(el("div",label("最早下次查詢：","Earliest next check: ")+new Date(until).toLocaleString(),"hint-text"));
         if(job.pollError){
           const errors={transport:["連線錯誤","Transport error"],rate_limit:["限流","Rate limited"],http:["HTTP 錯誤","HTTP error"],retry_after_unrecognized:["無法識別 Retry-After，已停止自動查詢","Unrecognized Retry-After; automatic checks stopped"]} as const;
-          info.append(el("div",label("上次查詢狀態：","Last check status: ")+label(...errors[job.pollError])+(job.pollFailures? " · "+job.pollFailures:""),"hint-text"));
+          info.append(el("div",label("上次查詢狀態：","Last check status: ")+label(errors[job.pollError][0],errors[job.pollError][1])+(job.pollFailures? " · "+job.pollFailures:""),"hint-text"));
         }
         actions.append(button(job.autoPoll?label("關閉自動查詢","Turn off automatic checks"):label("允許自動查詢","Allow automatic checks"),()=>{
           void action(async()=>updateJob(await (job.autoPoll?api.autoStop(job.id):api.autoStart(job.id))),true);
