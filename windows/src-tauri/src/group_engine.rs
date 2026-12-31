@@ -905,6 +905,10 @@ mod tests {
   }
 
   async fn mock_compatible_response(status: &str, content_type: &str, estimated: bool, response: &str) -> (Result<(String, crate::usage::ExternalApiUsage), String>, Value) {
+    mock_compatible_stage(status, content_type, estimated, response, "", "hello").await
+  }
+
+  async fn mock_compatible_stage(status: &str, content_type: &str, estimated: bool, response: &str, system: &str, user: &str) -> (Result<(String, crate::usage::ExternalApiUsage), String>, Value) {
     use tokio::io::AsyncWriteExt;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -956,7 +960,7 @@ mod tests {
     let cancel = Arc::new(AtomicBool::new(false));
     let notify = Arc::new(Notify::new());
     let result = tokio::time::timeout(Duration::from_secs(5), execute_openai_api_turn(
-      &agent, "", "hello", &[], &cancel, &notify, |_| {}
+      &agent, system, user, &[], &cancel, &notify, |_| {}
     )).await.expect("fixture turn timed out");
     let payload = tokio::time::timeout(Duration::from_secs(5), server).await
       .expect("fixture server timed out").expect("fixture server failed");
@@ -1008,6 +1012,60 @@ mod tests {
     let (result, _) = mock_compatible_response("200 OK", "application/json", false,
       r#"{"choices":[{"message":{"tool_calls":[{"id":"fixture"}],"content":"text"}}]}"#).await;
     assert!(result.is_err());
+  }
+
+  // Native transport and actual Commander instruction builders, with synthetic replies.
+  // This is a stage-chain acceptance test, not the desktop manager/UI scheduler.
+  #[tokio::test]
+  async fn integration_commander_plan_execute_synthesis_with_loopback_api() {
+    let peers = vec![("研究員".to_string(), "研究".to_string()), ("審查員".to_string(), "驗證".to_string())];
+    let user = "fixture: verify the requested plan";
+    let plan_instruction = build_commander_stage_instruction("dispatch", "指揮官", &peers, "", "", "", &[]);
+    let fixture_plan = "@研究員 查核資料；@審查員 審查資料";
+    let json_reply = |reply: &str| serde_json::json!({
+      "choices":[{"message":{"content":reply}}],
+      "usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}
+    }).to_string();
+    let (result, request) = mock_compatible_stage("200 OK", "application/json", false,
+      &json_reply(fixture_plan), &plan_instruction, user).await;
+    let (plan, usage) = result.unwrap();
+    assert_eq!(plan, fixture_plan);
+    assert!(usage.exact);
+    let sys = request.pointer("/messages/0/content").unwrap().as_str().unwrap();
+    assert!(sys.contains("研究員") && sys.contains("審查員"));
+    assert_eq!(request.pointer("/messages/1/content").and_then(Value::as_str), Some(user));
+    let mut results = Vec::new();
+    for (alias, role) in &peers {
+      let instruction = build_commander_stage_instruction("execute", "指揮官", &peers, &plan, alias, role, &[]);
+      let reply = format!("{alias}：fixture delivery");
+      let (r, req) = mock_compatible_stage("200 OK", "application/json", false,
+        &json_reply(&reply), &instruction, user).await;
+      let (out, _) = r.unwrap();
+      let sys = req.pointer("/messages/0/content").unwrap().as_str().unwrap();
+      assert!(sys.contains(plan.as_str()) && sys.contains(alias.as_str()) && sys.contains(role.as_str()));
+      results.push((alias.clone(), out));
+    }
+    let synthesis = build_commander_stage_instruction("synthesis", "指揮官", &peers, &plan, "", "", &results);
+    let (r, final_req) = mock_compatible_stage("200 OK", "application/json", false,
+      &json_reply("fixture final synthesis"), &synthesis, user).await;
+    assert_eq!(r.unwrap().0, "fixture final synthesis");
+    let sys = final_req.pointer("/messages/0/content").unwrap().as_str().unwrap();
+    assert!(sys.contains(plan.as_str()));
+    for (_, delivery) in &results { assert!(sys.contains(delivery.as_str())); }
+    assert!(final_req.get("stream_options").is_none());
+  }
+
+  #[tokio::test]
+  async fn integration_commander_pre_cancel_stops_before_provider_call() {
+    let agent = ExternalAgentRecord {
+      id: "fixture".into(), kind: "openai_api".into(), name: "fixture".into(), created_at_ms: 0,
+      base_url: Some("http://127.0.0.1:1/v1".into()), api_key: None, model: Some("fixture-model".into()),
+      command: None, args: vec![], workdir: None,
+    };
+    let cancel = Arc::new(AtomicBool::new(true));
+    let notify = Arc::new(Notify::new());
+    let result = execute_openai_api_turn(&agent, "", "fixture", &[], &cancel, &notify, |_| panic!("canceled request emitted progress")).await;
+    assert_eq!(result.unwrap_err(), "__CANCELLED__");
   }
 
   #[test]
