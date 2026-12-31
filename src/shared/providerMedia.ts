@@ -21,6 +21,11 @@ export interface MediaJob {
   pollPath?: string;
   contentPath?: string;
   resumedState?: "queued" | "running";
+  /** Native scheduler metadata; older records omit these fields. */
+  autoPoll?: boolean;
+  pollNotBeforeMs?: number;
+  pollFailures?: number;
+  pollError?: "transport" | "rate_limit" | "http" | "retry_after_unrecognized";
 }
 export interface MediaCommand {
   kind: "create" | "poll" | "content";

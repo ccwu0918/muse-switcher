@@ -25,7 +25,10 @@ const api={
  get:async id=>jobs.find(j=>j.id===id),
  createDraft:async input=>{calls.push(["create",input]);const job={id:"fixture-"+(++n),providerId:input.providerId,operation:input.operation,state:"draft",createdAtMs:1735689600000+n,providerOrigin:origin};jobs.unshift(job);return job;},
  submit:async input=>{calls.push(["submit",input]);if(cancel)throw Error("mock consent cancelled");const job=jobs.find(j=>j.id===input.id);Object.assign(job,{state:"queued",remoteId:"remote-"+n,pollPath:job.operation.startsWith("video.")?"/v1/videos/remote-"+n:"/v1/images/tasks/remote-"+n});return {job:{...job},status:200};},
- poll:async id=>{calls.push(["poll",id]);const job=jobs.find(j=>j.id===id);Object.assign(job,{state:"succeeded",resultPath:"/v1/media/fixture.png"});return {job:{...job},status:200};},
+ poll:async id=>{calls.push(["poll",id]);const job=jobs.find(j=>j.id===id);Object.assign(job,{state:"succeeded",resultPath:"/v1/media/fixture.png"});delete job.autoPoll;return {job:{...job},status:200};},
+ autoStart:async id=>{calls.push(["autoStart",id]);const job=jobs.find(j=>j.id===id);job.autoPoll=true;return {...job};},
+ autoStop:async id=>{calls.push(["autoStop",id]);const job=jobs.find(j=>j.id===id);delete job.autoPoll;return {...job};},
+ pollDue:async()=>{calls.push(["tick"]);const job=jobs.find(j=>j.autoPoll&&["queued","running"].includes(j.state)&&(j.pollNotBeforeMs||0)<=Date.now());if(!job)return null;calls.push(["autoGet",job.id]);job.state="succeeded";job.resultPath="/v1/media/fixture.png";delete job.autoPoll;return {job:{...job},status:200};},
  pause:async id=>{calls.push(["pause",id]);const job=jobs.find(j=>j.id===id);job.state="polling_stopped";job.resumedState="queued";return {...job};},
  resume:async id=>{calls.push(["resume",id]);const job=jobs.find(j=>j.id===id);job.state="queued";delete job.resumedState;return {...job};},
  save:async id=>{calls.push(["save",id]);return {action:"saved",mime:"image/png",byteCount:9};},
@@ -63,9 +66,15 @@ try{
  prompt("本機文生圖");await submit();
  check(last("create").operation==="image.generate"&&last("submit").prompt==="本機文生圖","image form values");
  check(!("apiKey" in last("submit"))&&!("baseUrl" in last("submit")),"no raw auth or URL");
+ await panel.tick();check(!last("autoGet"),"no auto request by default");
+ await click("允許自動查詢");check(last("autoStart")==="fixture-1"&&!last("autoGet"),"opt-in does not poll immediately");
  await click("暫停查詢");check(document.body.innerText.includes("已暫停查詢"),"pause state");
+ await panel.tick();check(!last("autoGet"),"paused auto excluded");
  await click("恢復查詢");check(last("resume")==="fixture-1","resume");
- await click("查詢一次");check(last("poll")==="fixture-1"&&document.body.innerText.includes("文生圖 · 成功"),"poll completes");
+ await click("關閉自動查詢");check(last("autoStop")==="fixture-1","turn off explicit");
+ await panel.tick();check(!last("autoGet"),"disabled auto excluded");
+ await click("允許自動查詢");
+ await panel.tick();check(last("autoGet")==="fixture-1"&&document.body.innerText.includes("文生圖 · 成功"),"opted-in due poll completes");
  await click("系統預覽");
  check(last("preview")==="fixture-1"&&document.body.innerText.includes("已請求開啟系統媒體檢視器"),"preview result");
  await click("另存新檔");
@@ -75,6 +84,7 @@ try{
  choice("image.edit");prompt("本機圖生圖");reference();await submit();
  check(last("create").operation==="image.edit"&&last("submit").references[0].base64==="iVBORw0KGgoA","edit file input encodes bytes");
  check(!("name" in last("submit").references[0]),"no filename sent");
+ await click("查詢一次");check(last("poll")==="fixture-2"&&document.body.innerText.includes("圖生圖 · 成功"),"manual poll still works");
  choice("video.generate");prompt("本機文生影片");await submit();
  check(last("create").operation==="video.generate"&&last("submit").duration===6,"video duration");
  choice("video.first_frame");prompt("本機首幀");reference();await submit();
@@ -84,8 +94,9 @@ try{
  check(calls.filter(x=>x[0]==="submit").length===prior+1,"cancelled action not replayed");
  check(document.body.innerText.includes("操作未完成"),"cancellation reported");
  check(calls.filter(x=>x[0]==="create").length===5,"one draft per explicit action");
+ panel.dispose();
  document.body.dataset.test="PASS";
- document.body.dataset.cases="4-media-operations-pause-resume-poll-cancel-save-preview-cache";
+ document.body.dataset.cases="4-media-operations-opt-in-scheduler-pause-resume-poll-cancel-save-preview-cache";
 }catch(e){document.body.dataset.test="FAIL";document.body.dataset.error=String(e);}
 await fetch("/report",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({test:document.body.dataset.test,cases:document.body.dataset.cases,error:document.body.dataset.error})});
 `;
@@ -121,9 +132,9 @@ try{
     timer=setTimeout(()=>reject(Error("Browser report timed out: "+err)),45000);
   })]);
   assert.equal(result.test,"PASS",result.error||"browser smoke did not pass");
-  assert.equal(result.cases,"4-media-operations-pause-resume-poll-cancel-save-preview-cache");
+  assert.equal(result.cases,"4-media-operations-opt-in-scheduler-pause-resume-poll-cancel-save-preview-cache");
  }finally{clearTimeout(timer);}
- console.log("PASS Chromium real DOM: four operations, reference picker, pause/resume/poll, cancelled mock consent, save/preview/cache actions, no automatic submission");
+ console.log("PASS Chromium real DOM: four operations, reference picker, pause/resume/poll, cancelled mock consent, save/preview/cache actions, opt-in scheduler and no automatic submission");
 }finally{
  if(proc&&proc.exitCode===null&&proc.signalCode===null){const closed=new Promise(resolve=>proc.once("close",resolve));proc.kill("SIGKILL");await closed;}
  if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}

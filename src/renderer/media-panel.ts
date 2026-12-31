@@ -12,7 +12,31 @@ export function createMediaPanel(api:DesktopMediaApi) {
   let jobs:MediaJob[]=[],loaded=false,busy=false,message="",isError=false;
   let providerId="",operation:MediaOperation="image.generate",model="",prompt="",ratio="16:9",duration=6,files:File[]=[];
   let asyncImages=false,videoContent=false,idempotencyKey=false;
-  const retryUntil=new Map<string,number>();
+  let schedulerBusy=false;
+  const deadline=(j:MediaJob)=>Number.isSafeInteger(j.pollNotBeforeMs)&&j.pollNotBeforeMs!>0?j.pollNotBeforeMs!:0;
+  const waitUntil=(j:MediaJob)=>Math.max(deadline(j),...jobs.filter(v=>v.providerId===j.providerId&&v.providerOrigin===j.providerOrigin&&
+    (v.pollError==="rate_limit"||v.pollError==="retry_after_unrecognized")).map(deadline));
+  async function tick(){
+    if(schedulerBusy||busy)return;
+    schedulerBusy=true;
+    try {
+      const result=await api.pollDue();
+      // Refresh authoritative state after a background result, never resubmit.
+      if(result&&!busy){const fresh=await api.list();if(!busy){jobs=fresh;loaded=true;paint();}}
+    }catch{/* manager refuses inaccessible/locked jobs; no automatic POST, no sensitive error data */}
+    finally{schedulerBusy=false;}
+  }
+  // Lives with the desktop manager renderer, not only the mounted media tab.
+  // No automatic network I/O for any job without persisted native consent.
+  const timer=setInterval(()=>{
+    if(!busy&&host?.isConnected){
+      for(const el of host.querySelectorAll<HTMLButtonElement>("button[data-poll-until]")){
+        const due=Number(el.dataset.pollUntil);
+        if(due>0&&Date.now()>=due){el.disabled=false;el.textContent=label("查詢一次","Poll once");delete el.dataset.pollUntil;}
+      }
+    }
+    void tick();
+  },15000);
   const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text?:string,cls?:string):HTMLElementTagNameMap[K]=>{
     const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;
   };
@@ -23,8 +47,6 @@ export function createMediaPanel(api:DesktopMediaApi) {
   function updateJob(job:MediaJob){jobs=[job,...jobs.filter(x=>x.id!==job.id)].sort((a,b)=>b.createdAtMs-a.createdAtMs||a.id.localeCompare(b.id));}
   function outcome(r:DesktopMediaOutcome) {
     updateJob(r.job);
-    if(r.retryAfterSeconds!=null&&Number.isSafeInteger(r.retryAfterSeconds)&&r.retryAfterSeconds>0)retryUntil.set(r.job.id,Date.now()+r.retryAfterSeconds*1000);
-    else if(!r.error)retryUntil.delete(r.job.id);
     isError=Boolean(r.error)||r.job.state==="uncertain"||r.job.state==="failed";
     message=label(...stateLabels[r.job.state])+(r.status!=null?" · HTTP "+r.status:"")+(r.retryAfterSeconds!=null?" · Retry-After "+r.retryAfterSeconds+"s":"");
   }
@@ -141,12 +163,25 @@ export function createMediaPanel(api:DesktopMediaApi) {
         label("原供應商不可用或已變更。","Original provider is unavailable or changed."),"hint-text"));
       const actions=el("div",undefined,"row media-job-actions");
       if(job.state==="queued"||job.state==="running"){
-        const wait=Math.max(0,(retryUntil.get(job.id)||0)-Date.now());
-        actions.append(button(wait>0?label("限流等待（重新整理更新）","Rate limited (refresh to update)"):label("查詢一次","Poll once"),()=>{
-          if(Date.now()<(retryUntil.get(job.id)||0))return;
+        const until=waitUntil(job),wait=Math.max(0,until-Date.now());
+        info.append(el("div",job.autoPoll?label("已允許自動查詢（應用程式執行時）","Automatic checks enabled (while app is running)"):label("僅手動查詢","Manual checks only"),"hint-text"));
+        if(wait>0)info.append(el("div",label("最早下次查詢：","Earliest next check: ")+new Date(until).toLocaleString(),"hint-text"));
+        if(job.pollError){
+          const errors={transport:["連線錯誤","Transport error"],rate_limit:["限流","Rate limited"],http:["HTTP 錯誤","HTTP error"],retry_after_unrecognized:["無法識別 Retry-After，已停止自動查詢","Unrecognized Retry-After; automatic checks stopped"]} as const;
+          info.append(el("div",label("上次查詢狀態：","Last check status: ")+label(...errors[job.pollError])+(job.pollFailures? " · "+job.pollFailures:""),"hint-text"));
+        }
+        actions.append(button(job.autoPoll?label("關閉自動查詢","Turn off automatic checks"):label("允許自動查詢","Allow automatic checks"),()=>{
+          void action(async()=>updateJob(await (job.autoPoll?api.autoStop(job.id):api.autoStart(job.id))),true);
+        }));
+        const pollButton=button(wait>0?label("等待下次查詢","Waiting for next check"):label("查詢一次","Poll once"),()=>{
+          if(Date.now()<waitUntil(job))return;
           void action(async()=>outcome(await api.poll(job.id)),true);
-        },wait>0),button(label("暫停查詢","Pause polling"),()=>{void action(async()=>{updateJob(await api.pause(job.id));});}));
-      }else if(job.state==="polling_stopped")actions.append(button(label("恢復查詢","Resume polling"),()=>{void action(async()=>{updateJob(await api.resume(job.id));});}));
+        },wait>0);if(wait>0)pollButton.dataset.pollUntil=String(until);
+        actions.append(pollButton,button(label("暫停查詢","Pause polling"),()=>{void action(async()=>{updateJob(await api.pause(job.id));});}));
+      }else if(job.state==="polling_stopped"){
+        actions.append(button(label("恢復查詢","Resume polling"),()=>{void action(async()=>{updateJob(await api.resume(job.id));});}));
+        if(job.autoPoll)actions.append(button(label("關閉自動查詢","Turn off automatic checks"),()=>{void action(async()=>updateJob(await api.autoStop(job.id)),true);}));
+      }
       else if(job.state==="succeeded")actions.append(
         button(label("系統預覽","System preview"),()=>fileAction(job,true),!resultAvailable),
         button(label("另存新檔","Save new file"),()=>fileAction(job,false),!resultAvailable));
@@ -155,6 +190,8 @@ export function createMediaPanel(api:DesktopMediaApi) {
     panel.append(list);host.replaceChildren(panel);
   }
   return {
+    tick,
+    dispose(){clearInterval(timer);},
     mount(container:HTMLElement,available:LocalMediaProvider[],translate:Bi) {
       host=container;providers=available;bi=translate;paint();
       // Only local metadata read, no provider probe or media request.

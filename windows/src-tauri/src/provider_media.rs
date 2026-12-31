@@ -13,6 +13,19 @@ const IMAGE_LIMIT: usize = 16 * MIB;
 const VIDEO_LIMIT: usize = 64 * MIB;
 const UPLOAD_LIMIT: usize = 24 * MIB;
 const RECORD_LIMIT: usize = 16 * 1024;
+const MAX_SAFE_MS:u64=9_007_199_254_740_991;
+const POLL_INTERVAL_MS:u64=15_000;
+const POLL_LEASE_MS:u64=150_000; // exceeds the transport's 120-second timeout
+const POLL_FAILURE_LIMIT:u8=8;
+pub(crate) fn media_now_ms()->MediaResult<u64>{
+    let ms=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"invalid clock")?.as_millis();
+    u64::try_from(ms).ok().filter(|v|*v<=MAX_SAFE_MS).ok_or("invalid clock")
+}
+fn active_poll(state:&str)->bool{matches!(state,"queued"|"running")}
+fn poll_deadline(now:u64,delay:u64)->u64{now.saturating_add(delay).min(MAX_SAFE_MS)}
+fn retry_seconds(raw:Option<&str>)->Option<u32>{
+    raw.filter(|s|!s.is_empty()&&s.bytes().all(|b|b.is_ascii_digit())).and_then(|s|s.parse().ok())
+}
 
 type MediaResult<T> = Result<T, &'static str>;
 fn safe_id(s: &str) -> bool {
@@ -57,6 +70,14 @@ pub(crate) struct MediaJobRecord {
     pub result_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_poll: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll_not_before_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll_failures: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll_error: Option<String>,
 }
 
 impl MediaJobRecord {
@@ -90,6 +111,13 @@ impl MediaJobRecord {
         if self.state=="polling_stopped" {
             if !matches!(self.resumed_state.as_deref(),Some("queued"|"running")) { return Err("invalid paused state"); }
         } else if self.resumed_state.is_some() { return Err("unexpected paused state"); }
+        let pollable=active_poll(&self.state)||self.state=="polling_stopped";
+        if !pollable&&(self.auto_poll.is_some()||self.poll_not_before_ms.is_some()||self.poll_failures.is_some()||self.poll_error.is_some())
+            || self.poll_not_before_ms.is_some_and(|n|n>MAX_SAFE_MS)
+            || self.poll_failures.is_some_and(|n|n>POLL_FAILURE_LIMIT)
+            || self.poll_error.as_deref().is_some_and(|v|!matches!(v,"transport"|"rate_limit"|"http"|"retry_after_unrecognized")) {
+            return Err("invalid polling schedule");
+        }
         Ok(())
     }
 }
@@ -108,11 +136,11 @@ fn valid_transition(previous: &MediaJobRecord, next: &MediaJobRecord) -> MediaRe
         "submitting" => matches!(next.state.as_str(),"queued"|"running"|"succeeded"|"failed"|"uncertain"),
         "queued" => matches!(next.state.as_str(),"queued"|"running"|"succeeded"|"failed"|"uncertain"|"polling_stopped"),
         "running" => matches!(next.state.as_str(),"running"|"succeeded"|"failed"|"uncertain"|"polling_stopped"),
-        "polling_stopped" => previous.resumed_state.as_deref()==Some(next.state.as_str()),
+        "polling_stopped" => previous.resumed_state.as_deref()==Some(next.state.as_str()) || next.state=="polling_stopped" && next.resumed_state==previous.resumed_state,
         _ => false,
     };
     if !allowed { return Err("illegal media job transition"); }
-    if next.state=="polling_stopped" && next.resumed_state.as_deref()!=Some(previous.state.as_str()) { return Err("incorrect resume state"); }
+    if next.state=="polling_stopped" && previous.state!="polling_stopped" && next.resumed_state.as_deref()!=Some(previous.state.as_str()) { return Err("incorrect resume state"); }
     Ok(())
 }
 
@@ -347,8 +375,7 @@ pub(crate) struct MediaOutcome {
 }
 impl MediaOutcome {
     fn new(job:MediaJobRecord,response:Option<&MediaResponse>,error:Option<&'static str>)->Self{
-        Self{job,status:response.map(|r|r.status),retry_after_seconds:response.and_then(|r|r.retry_after.as_deref())
-            .filter(|s|!s.is_empty()&&s.bytes().all(|b|b.is_ascii_digit())).and_then(|s|s.parse().ok()),error}
+        Self{job,status:response.map(|r|r.status),retry_after_seconds:retry_seconds(response.and_then(|r|r.retry_after.as_deref())),error}
     }
 }
 fn media_input_request(job:&MediaJobRecord,caps:&MediaCapabilities,input:&MediaInput)->MediaResult<MediaRequest>{
@@ -480,6 +507,53 @@ impl MediaJobStore {
         }
         self.compare_and_set(&old,&next)?;Ok(next)
     }
+    pub(crate) fn set_auto_poll(&self,old:&MediaJobRecord,enabled:bool)->MediaResult<MediaJobRecord>{
+        if !active_poll(&old.state)&&!(old.state=="polling_stopped"&&!enabled){return Err("media polling not active");}
+        let mut next=old.clone();
+        next.auto_poll=enabled.then_some(true);
+        self.compare_and_set(old,&next)?;Ok(next)
+    }
+    fn provider_wait(jobs:&[MediaJobRecord],job:&MediaJobRecord,now:u64)->bool{
+        jobs.iter().any(|v|v.provider_id==job.provider_id&&v.provider_origin==job.provider_origin&&
+            matches!(v.poll_error.as_deref(),Some("rate_limit"|"retry_after_unrecognized"))&&v.poll_not_before_ms.is_some_and(|d|d>now))
+    }
+    pub(crate) fn due_jobs(&self,now:u64)->MediaResult<Vec<MediaJobRecord>>{
+        let jobs=self.list()?;
+        let mut due:Vec<_>=jobs.iter().filter(|j|active_poll(&j.state)&&j.auto_poll==Some(true)&&
+            j.poll_not_before_ms.unwrap_or(0)<=now&&!Self::provider_wait(&jobs,j,now)&&
+            matches!(fs::symlink_metadata(self.root.join(format!("{}.lock",j.id))),Err(e) if e.kind()==std::io::ErrorKind::NotFound)).cloned().collect();
+        due.sort_by(|a,b|a.poll_not_before_ms.unwrap_or(0).cmp(&b.poll_not_before_ms.unwrap_or(0))
+            .then_with(||a.created_at_ms.cmp(&b.created_at_ms)).then_with(||a.id.cmp(&b.id)));
+        Ok(due)
+    }
+}
+fn apply_poll_schedule(job:&mut MediaJobRecord,response:Option<&MediaResponse>,now:u64){
+    if !active_poll(&job.state){
+        job.auto_poll=None;job.poll_not_before_ms=None;job.poll_failures=None;job.poll_error=None;return;
+    }
+    if response.is_some_and(|r|(200..300).contains(&r.status)){
+        job.poll_not_before_ms=Some(poll_deadline(now,POLL_INTERVAL_MS));
+        job.poll_failures=None;job.poll_error=None;return;
+    }
+    let failures=job.poll_failures.unwrap_or(0).saturating_add(1).min(POLL_FAILURE_LIMIT);
+    job.poll_failures=Some(failures);
+    let exponential=(15_000u64 << (failures-1)).min(300_000);
+    let (delay,error,stop)=match response{
+        Some(r) if r.status==429=>{
+            let parsed=retry_seconds(r.retry_after.as_deref());
+            let unrecognized=r.retry_after.is_some()&&parsed.is_none();
+            (parsed.map(|n|u64::from(n)*1000).unwrap_or(60_000).max(exponential),
+                if unrecognized{"retry_after_unrecognized"}else{"rate_limit"},unrecognized)
+        },
+        Some(r) if r.status==408||r.status==503||(500..600).contains(&r.status)=>{
+            let parsed=retry_seconds(r.retry_after.as_deref());
+            (parsed.map(|n|u64::from(n)*1000).unwrap_or(0).max(exponential),"http",r.retry_after.is_some()&&parsed.is_none())
+        },
+        Some(_)=>(60_000,"http",true),
+        None=>(exponential,"transport",false),
+    };
+    job.poll_not_before_ms=Some(poll_deadline(now,delay));job.poll_error=Some(error.into());
+    if stop||failures>=POLL_FAILURE_LIMIT{job.auto_poll=None;}
 }
 impl NativeMediaTransport {
     pub(crate) fn create_draft(&self,store:&MediaJobStore,op:&str,caps:&MediaCapabilities)->MediaResult<MediaJobRecord>{
@@ -487,7 +561,7 @@ impl NativeMediaTransport {
         let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"invalid clock")?.as_millis();
         let draft=MediaJobRecord{id:uuid::Uuid::new_v4().to_string(),provider_id:self.provider_id.clone(),operation:op.into(),state:"draft".into(),
             created_at_ms:u64::try_from(now).map_err(|_|"invalid clock")?,provider_origin:Some(self.origin.clone()),remote_id:None,
-            poll_path:None,content_path:None,result_path:None,resumed_state:None};
+            poll_path:None,content_path:None,result_path:None,resumed_state:None,auto_poll:None,poll_not_before_ms:None,poll_failures:None,poll_error:None};
         store.create(&draft)?;Ok(draft)
     }
     /// The native coordinator owns the ONLY pre-POST compare-and-set.
@@ -512,21 +586,40 @@ impl NativeMediaTransport {
         store.compare_and_set(&begun,&outcome.job)?;
         Ok(outcome)
     }
-    /// One GET only. HTTP/transport failures preserve known identity; no resend.
+    /// Persist a cooldown claim before one GET, even for manual polling.
+    /// A crashed renderer/app cannot immediately repeat that in-flight poll.
     pub(crate) async fn poll_job(&self,store:&MediaJobStore,id:&str)->MediaResult<MediaOutcome>{
+        self.poll_with_clock(store,id,false,media_now_ms).await
+    }
+    pub(crate) fn check_auto_poll(&self,job:&MediaJobRecord)->MediaResult<()>{
+        if !active_poll(&job.state){return Err("media polling not active");}
+        self.check_binding(job,&get_media_request(job.poll_path.as_deref().ok_or("missing poll route")?))?;
+        Ok(())
+    }
+    pub(crate) async fn poll_auto_job(&self,store:&MediaJobStore,id:&str)->MediaResult<MediaOutcome>{
+        self.poll_with_clock(store,id,true,media_now_ms).await
+    }
+    async fn poll_with_clock(&self,store:&MediaJobStore,id:&str,automatic:bool,clock:impl Fn()->MediaResult<u64>)->MediaResult<MediaOutcome>{
         let old=store.load(id)?;
         let path=old.poll_path.as_deref().ok_or("missing poll route")?;
         let request=get_media_request(path);
         self.check_binding(&old,&request)?;
-        if !matches!(old.state.as_str(),"queued"|"running"){return Err("media polling not active");}
-        let response=match self.read(store,&old,request).await{
-            Ok(r)=>r,Err(_)=>return Ok(MediaOutcome::new(old,None,Some("transport"))),
+        let now=clock()?;
+        if !active_poll(&old.state)||automatic&&old.auto_poll!=Some(true)||old.poll_not_before_ms.is_some_and(|d|d>now)
+            || MediaJobStore::provider_wait(&store.list()?,&old,now){return Err("media poll paused or waiting");}
+        let mut claim=old.clone();claim.poll_not_before_ms=Some(poll_deadline(now,POLL_LEASE_MS));
+        store.compare_and_set(&old,&claim)?;
+        let response=self.read(store,&claim,request).await.ok();
+        let mut next=match &response {
+            Some(r) if (200..300).contains(&r.status)=>serde_json::from_slice(&r.body)
+                .map(|v|media_response_job(&claim,&v,None)).unwrap_or_else(|_|media_uncertain(&claim)),
+            _=>claim.clone(),
         };
-        if !(200..300).contains(&response.status){return Ok(MediaOutcome::new(old,Some(&response),Some("http")));}
-        let next=serde_json::from_slice(&response.body).map(|v|media_response_job(&old,&v,None)).unwrap_or_else(|_|media_uncertain(&old));
-        store.compare_and_set(&old,&next)?;
-        let error=(next.state=="uncertain").then_some("bad_response");
-        Ok(MediaOutcome::new(next,Some(&response),error))
+        apply_poll_schedule(&mut next,response.as_ref(),clock()?.max(now));
+        store.compare_and_set(&claim,&next)?;
+        let error=match &response{None=>Some("transport"),Some(r) if !(200..300).contains(&r.status)=>Some("http"),
+            _ if next.state=="uncertain"=>Some("bad_response"),_=>None};
+        Ok(MediaOutcome::new(next,response.as_ref(),error))
     }
     /// Result bytes remain native; a future UI must choose a safe save destination.
     pub(crate) async fn download_job(&self,store:&MediaJobStore,id:&str)->MediaResult<MediaResponse>{
@@ -764,6 +857,7 @@ pub(crate) fn dispatch_media_metadata(root:&Path,method:&str,args:&[serde_json::
         "mediaJobGet"=>store.load(id)?,
         "mediaJobPause"=>store.set_polling(id,false)?,
         "mediaJobResume"=>store.set_polling(id,true)?,
+        "mediaJobAutoStop"=>{let old=store.load(id)?;store.set_auto_poll(&old,false)?},
         _=>return Err("unsupported media metadata method"),
     };
     serde_json::to_value(job).map_err(|_|"cannot encode media job")
@@ -778,7 +872,7 @@ mod tests {
     impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
     fn draft(op:&str)->MediaJobRecord{
         MediaJobRecord{id:"fixture-job".into(),provider_id:"fixture-provider".into(),operation:op.into(),state:"draft".into(),created_at_ms:1234,
-            provider_origin:None,remote_id:None,poll_path:None,content_path:None,result_path:None,resumed_state:None}
+            provider_origin:None,remote_id:None,poll_path:None,content_path:None,result_path:None,resumed_state:None,auto_poll:None,poll_not_before_ms:None,poll_failures:None,poll_error:None}
     }
     fn submitting(d:&MediaJobRecord,base:&str)->MediaJobRecord{let mut j=d.clone();j.state="submitting".into();j.provider_origin=Some(origin(base).unwrap());j}
     fn post(path:&str)->MediaRequest{MediaRequest{method:"POST".into(),path:path.into(),content_type:Some("application/json".into()),body:br#"{"model":"fixture","prompt":"local fixture"}"#.to_vec(),idempotency_key:Some("fixture-job".into())}}
@@ -964,6 +1058,67 @@ mod tests {
         assert_eq!(outcome.job.state,"succeeded");assert_eq!(outcome.job.result_path.as_deref(),Some("/v1/media/fixture.mp4"));
         assert_eq!(store.load(&d.id).unwrap(),outcome.job);
         assert!(server.join().unwrap().starts_with("GET /v1/videos/r1 "));
+    }
+    #[tokio::test]
+    async fn poll_rate_limit_is_persistent_and_blocks_early_get(){
+        let (base,server)=fixture("429 Too Many Requests","Retry-After: 7200\r\nContent-Length: 0\r\n",vec![]);
+        let dir=Temp::new();let store=MediaJobStore::new(&dir.0).unwrap();
+        let native=NativeMediaTransport::new("fixture-provider",&base,None).unwrap();let c=caps();
+        let d=native.create_draft(&store,"video.generate",&c).unwrap();
+        let sub=submitting(&d,&base);store.compare_and_set(&d,&sub).unwrap();
+        let queued=media_response_job(&sub,&serde_json::json!({"id":"r1","status":"queued"}),Some(&c));
+        store.compare_and_set(&sub,&queued).unwrap();
+        let now=1_700_000_000_000u64;
+        assert!(store.due_jobs(now).unwrap().is_empty());
+        assert!(native.poll_with_clock(&store,&d.id,true,||Ok(now)).await.is_err());
+        let opted=store.set_auto_poll(&queued,true).unwrap();
+        assert_eq!(store.due_jobs(now).unwrap(),vec![opted]);
+        let rate=native.poll_with_clock(&store,&d.id,true,||Ok(now)).await.unwrap();
+        assert_eq!(rate.status,Some(429));assert_eq!(rate.retry_after_seconds,Some(7200));
+        assert_eq!(rate.job.state,"queued");assert_eq!(rate.job.poll_not_before_ms,Some(now+7_200_000));
+        assert_eq!(rate.job.poll_error.as_deref(),Some("rate_limit"));
+        let reopened=MediaJobStore::new(&dir.0).unwrap();
+        assert_eq!(reopened.load(&d.id).unwrap(),rate.job);
+        assert!(reopened.due_jobs(now+7_199_999).unwrap().is_empty());
+        assert!(native.poll_with_clock(&reopened,&d.id,false,||Ok(now+1)).await.is_err());
+        let stopped=reopened.set_polling(&d.id,false).unwrap();assert_eq!(stopped.auto_poll,Some(true));
+        assert!(reopened.due_jobs(now+7_200_000).unwrap().is_empty());
+        let resumed=reopened.set_polling(&d.id,true).unwrap();assert_eq!(resumed.poll_not_before_ms,rate.job.poll_not_before_ms);
+        assert_eq!(reopened.due_jobs(now+7_200_000).unwrap(),vec![resumed.clone()]);
+        let off=reopened.set_auto_poll(&resumed,false).unwrap();assert!(off.auto_poll.is_none());
+        assert!(reopened.due_jobs(now+7_200_000).unwrap().is_empty());
+        assert!(server.join().unwrap().starts_with("GET /v1/videos/r1 "));
+    }
+    #[test]
+    fn poll_schedule_has_bounded_backoff_and_terminal_cleanup(){
+        let base="http://127.0.0.1:1234";let c=caps();let d=draft("video.generate");
+        let sub=submitting(&d,base);let mut job=media_response_job(&sub,&serde_json::json!({"id":"r1","status":"queued"}),Some(&c));
+        job.auto_poll=Some(true);
+        apply_poll_schedule(&mut job,None,10_000);assert_eq!(job.poll_not_before_ms,Some(25_000));
+        apply_poll_schedule(&mut job,None,25_000);assert_eq!(job.poll_not_before_ms,Some(55_000));
+        for _ in 2..8{apply_poll_schedule(&mut job,None,55_000);}
+        assert_eq!(job.poll_failures,Some(8));assert_eq!(job.poll_not_before_ms,Some(355_000));assert!(job.auto_poll.is_none());
+        job.auto_poll=Some(true);job.poll_failures=None;
+        let r=MediaResponse{status:429,content_type:None,retry_after:Some("Wed, 01 Jan 2030 00:00:00 GMT".into()),body:vec![]};
+        apply_poll_schedule(&mut job,Some(&r),10_000);assert_eq!(job.poll_error.as_deref(),Some("retry_after_unrecognized"));assert!(job.auto_poll.is_none());
+        let other=MediaJobRecord{id:"other".into(),poll_error:None,poll_not_before_ms:None,..job.clone()};
+        assert!(MediaJobStore::provider_wait(&[job.clone()],&other,10_100));
+        let mut next=job;next.state="failed".into();apply_poll_schedule(&mut next,Some(&r),10_100);
+        assert!(next.poll_not_before_ms.is_none()&&next.poll_error.is_none()&&next.poll_failures.is_none()&&next.auto_poll.is_none());
+        next.validate().unwrap();
+    }
+    #[test]
+    fn persisted_poll_claim_prevents_duplicate_worker(){
+        let dir=Temp::new();let store=MediaJobStore::new(&dir.0).unwrap();let c=caps();let d=draft("video.generate");
+        store.create(&d).unwrap();let sub=submitting(&d,"http://127.0.0.1:1234");store.compare_and_set(&d,&sub).unwrap();
+        let queued=media_response_job(&sub,&serde_json::json!({"id":"r1","status":"queued"}),Some(&c));store.compare_and_set(&sub,&queued).unwrap();
+        let opted=store.set_auto_poll(&queued,true).unwrap();
+        let now=123_000;let mut claimed=opted.clone();claimed.poll_not_before_ms=Some(now+POLL_LEASE_MS);
+        store.compare_and_set(&opted,&claimed).unwrap();
+        assert!(store.compare_and_set(&opted,&claimed).is_err());
+        let restarted=MediaJobStore::new(&dir.0).unwrap();
+        assert!(restarted.due_jobs(now+POLL_LEASE_MS-1).unwrap().is_empty());
+        assert_eq!(restarted.due_jobs(now+POLL_LEASE_MS).unwrap(),vec![claimed]);
     }
     #[tokio::test]
     async fn coordinator_http_failure_marks_submission_uncertain(){

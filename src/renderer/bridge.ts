@@ -416,6 +416,9 @@ export function createNativeMediaJobApi(): NativeMediaJobApi {
     createDraft: input => invoke("mediaJobCreateDraft", input),
     submit: input => invoke("mediaJobSubmit", input),
     poll: id => invoke("mediaJobPoll", id),
+    autoStart: id => invoke("mediaJobAutoStart", id),
+    autoStop: id => invoke("mediaJobAutoStop", id),
+    pollDue: () => invoke("mediaJobPollDue"),
     save: id => invoke("mediaJobSave", id),
     preview: id => invoke("mediaJobPreview", id),
     clearPreviewCache: () => invoke("mediaJobClearPreviewCache"),
@@ -573,3 +576,4 @@ export function createNativeMuseApi(): MuseDesktopApi {
       invoke("scanEmergencyHandoffNow", autoDispatch !== false),
   };
 }
+

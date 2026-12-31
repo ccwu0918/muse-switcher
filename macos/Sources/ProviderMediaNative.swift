@@ -10,6 +10,21 @@ private struct MediaNativeError: LocalizedError {
 
 private let mediaMiB = 1024 * 1024
 private let mediaRecordLimit = 16 * 1024
+private let mediaMaxSafeMs:UInt64=9_007_199_254_740_991
+private let mediaPollIntervalMs:UInt64=15_000
+private let mediaPollLeaseMs:UInt64=150_000
+private let mediaPollFailureLimit:UInt8=8
+func nativeMediaNowMs()throws->UInt64{
+  let ms=Date().timeIntervalSince1970*1000
+  guard ms>=0,ms<=Double(mediaMaxSafeMs) else{throw MediaNativeError("invalid clock")}
+  return UInt64(ms)
+}
+private func activeNativePoll(_ state:String)->Bool{["queued","running"].contains(state)}
+private func mediaPollDeadline(_ now:UInt64,_ delay:UInt64)->UInt64{min(mediaMaxSafeMs,now+delay)}
+private func nativeRetrySeconds(_ raw:String?)->UInt32?{
+  guard let raw,!raw.isEmpty,raw.utf8.allSatisfy({(48...57).contains($0)}) else{return nil}
+  return UInt32(raw)
+}
 private func mediaId(_ s: String) -> Bool {
   !s.isEmpty && s.utf8.count <= 128 && s.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 }
 }
@@ -51,6 +66,10 @@ struct NativeMediaJob: Codable, Equatable, Sendable {
   var contentPath: String? = nil
   var resultPath: String? = nil
   var resumedState: String? = nil
+  var autoPoll:Bool? = nil
+  var pollNotBeforeMs:UInt64? = nil
+  var pollFailures:UInt8? = nil
+  var pollError:String? = nil
 
   func validate() throws {
     guard mediaId(id), mediaId(providerId), createdAtMs <= 9_007_199_254_740_991,
@@ -73,6 +92,11 @@ struct NativeMediaJob: Codable, Equatable, Sendable {
     if state == "polling_stopped" {
       guard resumedState == "queued" || resumedState == "running" else { throw MediaNativeError("invalid paused state") }
     } else if resumedState != nil { throw MediaNativeError("unexpected paused state") }
+    let pollable=activeNativePoll(state)||state=="polling_stopped"
+    guard (pollable || (autoPoll==nil && pollNotBeforeMs==nil && pollFailures==nil && pollError==nil)),
+      (pollNotBeforeMs ?? 0)<=mediaMaxSafeMs,(pollFailures ?? 0)<=mediaPollFailureLimit,
+      pollError.map({["transport","rate_limit","http","retry_after_unrecognized"].contains($0)}) ?? true
+    else{throw MediaNativeError("invalid polling schedule")}
   }
 }
 
@@ -89,11 +113,11 @@ private func validateNativeMediaTransition(_ old: NativeMediaJob, _ next: Native
   case "submitting": allowed = ["queued","running","succeeded","failed","uncertain"].contains(next.state)
   case "queued": allowed = ["queued","running","succeeded","failed","uncertain","polling_stopped"].contains(next.state)
   case "running": allowed = ["running","succeeded","failed","uncertain","polling_stopped"].contains(next.state)
-  case "polling_stopped": allowed = old.resumedState == next.state
+  case "polling_stopped": allowed = old.resumedState == next.state || (next.state=="polling_stopped" && next.resumedState==old.resumedState)
   default: allowed = false
   }
   guard allowed else { throw MediaNativeError("illegal media job transition") }
-  if next.state == "polling_stopped", next.resumedState != old.state { throw MediaNativeError("incorrect resume state") }
+  if next.state == "polling_stopped", old.state != "polling_stopped", next.resumedState != old.state { throw MediaNativeError("incorrect resume state") }
 }
 
 /// Exclusive per-job lock + atomic rename. Stale crash lock fails closed.
@@ -128,7 +152,7 @@ final class NativeMediaJobStore: @unchecked Sendable {
     let bytes=try h.read(upToCount:mediaRecordLimit+1) ?? Data()
     guard bytes.count <= mediaRecordLimit,
       let object=try JSONSerialization.jsonObject(with:bytes) as? [String:Any],
-      Set(object.keys).isSubset(of:Set(["id","providerId","operation","state","createdAtMs","providerOrigin","remoteId","pollPath","contentPath","resultPath","resumedState"]))
+      Set(object.keys).isSubset(of:Set(["id","providerId","operation","state","createdAtMs","providerOrigin","remoteId","pollPath","contentPath","resultPath","resumedState","autoPoll","pollNotBeforeMs","pollFailures","pollError"]))
     else { throw MediaNativeError("invalid job record") }
     let result=try JSONDecoder().decode(NativeMediaJob.self,from:bytes)
     try result.validate()
@@ -341,9 +365,7 @@ struct NativeMediaOutcome: Codable, Sendable {
   var error: String?
   init(_ job: NativeMediaJob, _ response: NativeMediaResponse? = nil, _ error: String? = nil) {
     self.job=job;self.status=response?.status;self.error=error
-    if let raw=response?.retryAfter,!raw.isEmpty,raw.utf8.allSatisfy({ (48...57).contains($0) }) {
-      self.retryAfterSeconds=UInt32(raw)
-    }
+    self.retryAfterSeconds=nativeRetrySeconds(response?.retryAfter)
   }
 }
 private func mediaInputRequest(_ job:NativeMediaJob,_ caps:NativeMediaCapabilities,_ input:NativeMediaInput) throws -> NativeMediaRequest {
@@ -472,6 +494,53 @@ extension NativeMediaJobStore {
     }
     try compareAndSet(old,next);return next
   }
+  func setAutoPoll(_ old:NativeMediaJob,enabled:Bool)throws->NativeMediaJob{
+    guard activeNativePoll(old.state)||(old.state=="polling_stopped" && !enabled) else{throw MediaNativeError("media polling not active")}
+    var next=old;next.autoPoll=enabled ? true : nil
+    try compareAndSet(old,next);return next
+  }
+  fileprivate static func providerWait(_ jobs:[NativeMediaJob],_ job:NativeMediaJob,_ now:UInt64)->Bool{
+    jobs.contains{v in v.providerId==job.providerId && v.providerOrigin==job.providerOrigin &&
+      ["rate_limit","retry_after_unrecognized"].contains(v.pollError ?? "") && (v.pollNotBeforeMs ?? 0)>now}
+  }
+  private func pollLockAbsent(_ id:String)->Bool{
+    guard let url=try? path(id,".lock") else{return false}
+    var info=stat()
+    let code=url.path.withCString{Darwin.lstat($0,&info)}
+    return code != 0 && errno==ENOENT
+  }
+  func dueJobs(now:UInt64)throws->[NativeMediaJob]{
+    let jobs=try list()
+    return jobs.filter{activeNativePoll($0.state) && $0.autoPoll==true && ($0.pollNotBeforeMs ?? 0)<=now &&
+      !Self.providerWait(jobs,$0,now) && pollLockAbsent($0.id)}.sorted{a,b in
+        let left=a.pollNotBeforeMs ?? 0,right=b.pollNotBeforeMs ?? 0
+        if left != right{return left<right}
+        if a.createdAtMs != b.createdAtMs{return a.createdAtMs<b.createdAtMs}
+        return a.id<b.id
+      }
+  }
+}
+private func applyNativePollSchedule(_ job:inout NativeMediaJob,_ response:NativeMediaResponse?,_ now:UInt64){
+  guard activeNativePoll(job.state) else{job.autoPoll=nil;job.pollNotBeforeMs=nil;job.pollFailures=nil;job.pollError=nil;return}
+  if let r=response,(200..<300).contains(r.status){
+    job.pollNotBeforeMs=mediaPollDeadline(now,mediaPollIntervalMs);job.pollFailures=nil;job.pollError=nil;return
+  }
+  let failures=min((job.pollFailures ?? 0)+1,mediaPollFailureLimit)
+  job.pollFailures=failures
+  let exponential=min(UInt64(15_000) << (failures-1),300_000)
+  var delay:UInt64=exponential,error="transport",stop=false
+  if let r=response{
+    let parsed=nativeRetrySeconds(r.retryAfter)
+    let unrecognized=r.retryAfter != nil && parsed==nil
+    if r.status==429{
+      delay=max(parsed.map{UInt64($0)*1000} ?? 60_000,exponential)
+      error=unrecognized ? "retry_after_unrecognized" : "rate_limit";stop=unrecognized
+    }else if r.status==408||(500..<600).contains(r.status){
+      delay=max(parsed.map{UInt64($0)*1000} ?? 0,exponential);error="http";stop=unrecognized
+    }else{delay=60_000;error="http";stop=true}
+  }
+  job.pollNotBeforeMs=mediaPollDeadline(now,delay);job.pollError=error
+  if stop||failures>=mediaPollFailureLimit{job.autoPoll=nil}
 }
 extension NativeMediaTransport {
   func createDraft(store:NativeMediaJobStore,operation:String,caps:NativeMediaCapabilities) throws -> NativeMediaJob {
@@ -499,18 +568,30 @@ extension NativeMediaTransport {
     try store.compareAndSet(begun,outcome.job)
     return outcome
   }
-  func pollJob(store:NativeMediaJobStore,id:String) async throws -> NativeMediaOutcome {
+  func checkAutoPoll(_ job:NativeMediaJob)throws{
+    guard activeNativePoll(job.state),let path=job.pollPath else{throw MediaNativeError("media polling not active")}
+    _=try binding(job,NativeMediaRequest(method:"GET",path:path))
+  }
+  func pollJob(store:NativeMediaJobStore,id:String,automatic:Bool=false,clock:()throws->UInt64=nativeMediaNowMs) async throws -> NativeMediaOutcome {
     let old=try store.load(id)
-    guard ["queued","running"].contains(old.state),let path=old.pollPath else{throw MediaNativeError("media polling not active")}
+    guard activeNativePoll(old.state),let path=old.pollPath else{throw MediaNativeError("media polling not active")}
     let req=NativeMediaRequest(method:"GET",path:path)
     _=try binding(old,req)
-    let response:NativeMediaResponse
-    do {response=try await read(store:store,job:old,request:req)}
-    catch{return NativeMediaOutcome(old,nil,"transport")}
-    guard (200..<300).contains(response.status) else{return NativeMediaOutcome(old,response,"http")}
-    let next=nativeMediaResponseJob(old,response.body,nil)
-    try store.compareAndSet(old,next)
-    return NativeMediaOutcome(next,response,next.state=="uncertain" ? "bad_response" : nil)
+    let now=try clock()
+    let jobs=try store.list()
+    guard (!automatic || old.autoPoll==true),(old.pollNotBeforeMs ?? 0)<=now,
+      !NativeMediaJobStore.providerWait(jobs,old,now) else{throw MediaNativeError("media poll paused or waiting")}
+    var claim=old;claim.pollNotBeforeMs=mediaPollDeadline(now,mediaPollLeaseMs)
+    try store.compareAndSet(old,claim)
+    let response=try? await read(store:store,job:claim,request:req)
+    var next=claim
+    if let r=response,(200..<300).contains(r.status){next=nativeMediaResponseJob(claim,r.body,nil)}
+    applyNativePollSchedule(&next,response,max(try clock(),now))
+    try store.compareAndSet(claim,next)
+    let error:String?
+    if let r=response{error = !(200..<300).contains(r.status) ? "http" : next.state=="uncertain" ? "bad_response" : nil}
+    else{error="transport"}
+    return NativeMediaOutcome(next,response,error)
   }
   func downloadJob(store:NativeMediaJobStore,id:String) async throws -> NativeMediaResponse {
     let job=try store.load(id)
@@ -532,6 +613,7 @@ func dispatchNativeMediaMetadata(root:URL,method:String,args:[Any]) throws -> An
   case "mediaJobGet":job=try store.load(id)
   case "mediaJobPause":job=try store.setPolling(id,enabled:false)
   case "mediaJobResume":job=try store.setPolling(id,enabled:true)
+  case "mediaJobAutoStop":job=try store.setAutoPoll(store.load(id),enabled:false)
   default:throw MediaNativeError("unsupported media metadata method")
   }
   return try JSONSerialization.jsonObject(with:encoder.encode(job))

@@ -2297,6 +2297,12 @@ impl AppManager {
     use crate::provider_media::{self as media, MediaBridgeDraft, MediaBridgeSubmit, MediaJobStore, MediaPreviewCache, NativeMediaTransport};
     static SUBMIT_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     static RESULT_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    static POLL_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    static LAST_AUTO_POLL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // Serialize manual/automatic GETs and pause/consent changes; no concurrent replay.
+    let _poll_permit = if matches!(method, "mediaJobPoll" | "mediaJobPollDue" | "mediaJobPause" | "mediaJobResume" | "mediaJobAutoStart" | "mediaJobAutoStop") {
+      match POLL_GATE.try_acquire() { Ok(p) => Some(p), Err(_) if method == "mediaJobPollDue" => return Ok(Value::Null), Err(_) => return Err("media poll in progress; try again after it completes".into()) }
+    } else { None };
     let data_dir = { self.inner.lock().await.user_data_dir.clone() };
     let root = data_dir.join("provider-media-jobs");
     if method == "mediaJobClearPreviewCache" {
@@ -2305,7 +2311,7 @@ impl AppManager {
       let cache = MediaPreviewCache::new(&data_dir.join("provider-media-previews")).map_err(str::to_owned)?;
       return serde_json::to_value(cache.clear().map_err(str::to_owned)?).map_err(|_| "cannot encode cache outcome".into());
     }
-    if !matches!(method, "mediaJobCreateDraft" | "mediaJobSubmit" | "mediaJobPoll" | "mediaJobSave" | "mediaJobPreview") {
+    if !matches!(method, "mediaJobCreateDraft" | "mediaJobSubmit" | "mediaJobPoll" | "mediaJobPollDue" | "mediaJobAutoStart" | "mediaJobSave" | "mediaJobPreview") {
       return media::dispatch_media_metadata(&root, method, args).map_err(str::to_owned);
     }
     let store = MediaJobStore::new(&root).map_err(str::to_owned)?;
@@ -2341,6 +2347,37 @@ impl AppManager {
         // CAS is performed by the native coordinator exactly once, after consent.
         let result = client.submit_job(&store, &id, &caps, &input).await.map_err(str::to_owned)?;
         serde_json::to_value(result).map_err(|_| "cannot encode media outcome".into())
+      }
+      "mediaJobAutoStart" => {
+        let _permit = SUBMIT_GATE.try_acquire().map_err(|_| "another media confirmation is active".to_string())?;
+        let id = media::bridge_id(args).map_err(str::to_owned)?;
+        let job = store.load(id).map_err(str::to_owned)?;
+        let p = self.local_media_provider(&job.provider_id).await?;
+        let client = NativeMediaTransport::new_local_provider(&p.id, &p.base_url, &p.auth_mode, &p.api_key).map_err(str::to_owned)?;
+        client.check_auto_poll(&job).map_err(str::to_owned)?;
+        let summary = format!("Allow repeated status GETs for job {} at {} while Muse Switcher is running, including after reopening. No generation or download will be sent automatically. The local gateway may forward requests. Pause or turn off automatic polling to stop.", job.id, job.provider_origin.as_deref().unwrap_or(""));
+        let decision = rfd::AsyncMessageDialog::new().set_title("Muse Switcher — Allow automatic status checks?").set_description(&summary).set_level(rfd::MessageLevel::Warning).set_buttons(rfd::MessageButtons::YesNo).show().await;
+        if decision != rfd::MessageDialogResult::Yes { return Err("automatic polling cancelled".into()); }
+        let fresh = self.local_media_provider(&job.provider_id).await?;
+        if fresh.base_url != p.base_url || fresh.api_key != p.api_key || fresh.auth_mode != p.auth_mode || store.load(id).map_err(str::to_owned)? != job {
+          return Err("media provider or job changed during confirmation".into());
+        }
+        serde_json::to_value(store.set_auto_poll(&job, true).map_err(str::to_owned)?).map_err(|_| "cannot encode media job".into())
+      }
+      "mediaJobPollDue" => {
+        if !args.is_empty() { return Err("invalid media scheduler arguments".into()); }
+        let now = media::media_now_ms().map_err(str::to_owned)?;
+        let last = LAST_AUTO_POLL_MS.load(std::sync::atomic::Ordering::Relaxed);
+        if last != 0 && now < last.saturating_add(15_000) { return Ok(Value::Null); }
+        for job in store.due_jobs(now).map_err(str::to_owned)? {
+          let Ok(p) = self.local_media_provider(&job.provider_id).await else { continue };
+          let Ok(client) = NativeMediaTransport::new_local_provider(&p.id, &p.base_url, &p.auth_mode, &p.api_key) else { continue };
+          if client.check_auto_poll(&job).is_err() { continue; }
+          LAST_AUTO_POLL_MS.store(now, std::sync::atomic::Ordering::Relaxed);
+          let result = client.poll_auto_job(&store, &job.id).await.map_err(str::to_owned)?;
+          return serde_json::to_value(result).map_err(|_| "cannot encode media outcome".into());
+        }
+        Ok(Value::Null)
       }
       "mediaJobPoll" => {
         let id = media::bridge_id(args).map_err(str::to_owned)?;

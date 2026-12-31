@@ -551,6 +551,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   private let userDataDir: URL
   private var mediaConfirmationInProgress = false
   private var mediaResultInProgress = false
+  private var mediaPollInProgress = false
+  private var mediaLastAutoPollMs:UInt64? = nil
   private let storeUrl: URL
   private let skillsDir: URL
   private var store: MuseStoreFile
@@ -2522,14 +2524,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     return p
   }
 
-  private func confirmMediaSubmit(_ summary:String) async -> Bool {
+  private func confirmMediaSubmit(_ summary:String, title:String="Muse Switcher — Allow media generation?", allow:String="Allow once") async -> Bool {
     guard let win=window,win.isVisible,win.attachedSheet==nil else{return false}
     let alert=NSAlert()
-    alert.messageText="Muse Switcher — Allow media generation?"
+    alert.messageText=title
     alert.informativeText=summary
     alert.alertStyle = .warning
     alert.addButton(withTitle:"Cancel")
-    alert.addButton(withTitle:"Allow once")
+    alert.addButton(withTitle:allow)
     return await withCheckedContinuation { continuation in
       alert.beginSheetModal(for:win) { result in
         continuation.resume(returning:result == .alertSecondButtonReturn)
@@ -2554,6 +2556,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   }
 
   private func dispatchLocalMedia(method:String,args:[Any]) async throws -> Any {
+    let pollAction=["mediaJobPoll","mediaJobPollDue","mediaJobPause","mediaJobResume","mediaJobAutoStart","mediaJobAutoStop"].contains(method)
+    if pollAction && mediaPollInProgress{
+      if method=="mediaJobPollDue"{return NSNull()}
+      throw AppError("media poll in progress; try again after it completes")
+    }
+    if pollAction{mediaPollInProgress=true}
+    defer{if pollAction{mediaPollInProgress=false}}
     let root=userDataDir.appendingPathComponent("provider-media-jobs",isDirectory:true)
     let previewRoot=userDataDir.appendingPathComponent("provider-media-previews",isDirectory:true)
     if method=="mediaJobClearPreviewCache"{
@@ -2563,7 +2572,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let cache=try NativeMediaPreviewCache(root:previewRoot)
       return try toJsonObj(cache.clear())
     }
-    guard ["mediaJobCreateDraft","mediaJobSubmit","mediaJobPoll","mediaJobSave","mediaJobPreview"].contains(method) else {
+    guard ["mediaJobCreateDraft","mediaJobSubmit","mediaJobPoll","mediaJobPollDue","mediaJobAutoStart","mediaJobSave","mediaJobPreview"].contains(method) else {
       return try dispatchNativeMediaMetadata(root:root,method:method,args:args)
     }
     let jobs=try NativeMediaJobStore(root:root)
@@ -2587,6 +2596,30 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       guard fresh.baseUrl==p.baseUrl,fresh.apiKey==p.apiKey,fresh.authMode==p.authMode,try jobs.load(request.id)==draft
       else{throw AppError("media provider or draft changed during confirmation")}
       return try toJsonObj(await client.submitJob(store:jobs,id:request.id,caps:caps,input:input))
+    case "mediaJobAutoStart":
+      guard !mediaConfirmationInProgress else{throw AppError("another media confirmation is active")}
+      mediaConfirmationInProgress=true
+      defer{mediaConfirmationInProgress=false}
+      let id=try nativeMediaBridgeId(args)
+      let job=try jobs.load(id)
+      let p=try localMediaProvider(job.providerId)
+      let client=try NativeMediaTransport.localProvider(id:p.id,base:p.baseUrl,auth:p.authMode,key:p.apiKey)
+      try client.checkAutoPoll(job)
+      let summary="Allow repeated status GETs for job \(job.id) at \(job.providerOrigin ?? "") while Muse Switcher is running, including after reopening. No generation or download automatically. The local gateway may forward requests. Pause or turn off automatic polling to stop."
+      guard await confirmMediaSubmit(summary,title:"Muse Switcher — Allow automatic status checks?",allow:"Allow automatic checks") else{throw AppError("automatic polling cancelled")}
+      let fresh=try localMediaProvider(job.providerId)
+      guard fresh.baseUrl==p.baseUrl,fresh.apiKey==p.apiKey,fresh.authMode==p.authMode,try jobs.load(id)==job else{throw AppError("media provider or job changed during confirmation")}
+      return try toJsonObj(jobs.setAutoPoll(job,enabled:true))
+    case "mediaJobPollDue":
+      guard args.isEmpty else{throw AppError("invalid media scheduler arguments")}
+      let now=try nativeMediaNowMs()
+      if let last=mediaLastAutoPollMs,now<last+15_000{return NSNull()}
+      for job in try jobs.dueJobs(now:now){
+        guard let p=try? localMediaProvider(job.providerId),let client=try? NativeMediaTransport.localProvider(id:p.id,base:p.baseUrl,auth:p.authMode,key:p.apiKey), (try? client.checkAutoPoll(job)) != nil else{continue}
+        mediaLastAutoPollMs=now
+        return try toJsonObj(await client.pollJob(store:jobs,id:job.id,automatic:true))
+      }
+      return NSNull()
     case "mediaJobPoll":
       let id=try nativeMediaBridgeId(args)
       let job=try jobs.load(id)

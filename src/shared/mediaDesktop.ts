@@ -43,6 +43,9 @@ export interface DesktopMediaApi {
   createDraft(input: DesktopMediaDraft): Promise<MediaJob>;
   submit(input: DesktopMediaSubmit): Promise<DesktopMediaOutcome>;
   poll(id: string): Promise<DesktopMediaOutcome>;
+  autoStart(id:string):Promise<MediaJob>;
+  autoStop(id:string):Promise<MediaJob>;
+  pollDue():Promise<DesktopMediaOutcome|null>;
   save(id: string): Promise<DesktopMediaFileOutcome>;
   preview(id: string): Promise<DesktopMediaFileOutcome>;
   clearPreviewCache(): Promise<DesktopMediaCacheOutcome>;
