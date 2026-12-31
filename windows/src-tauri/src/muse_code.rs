@@ -522,6 +522,42 @@ mod tests {
     assert!(is_estimated_provider_usage(&headers));
   }
 
+  async fn validation_model_discovery_fixture(status: &str, body: &str) -> MuseCodeTestResult {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let response = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    let server = tokio::spawn(async move {
+      let (mut socket, _) = listener.accept().await.unwrap();
+      let mut request = Vec::new();
+      let mut chunk = [0u8; 1024];
+      while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = socket.read(&mut chunk).await.unwrap();
+        assert!(n > 0 && request.len() < 16384);
+        request.extend_from_slice(&chunk[..n]);
+      }
+      let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+      assert!(request.starts_with("get /v1/models "));
+      assert!(!request.contains("\r\nauthorization:"));
+      socket.write_all(response.as_bytes()).await.unwrap();
+    });
+    let result = tokio::time::timeout(Duration::from_secs(5), test_provider(&format!("http://{addr}/v1"), "", "none")).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+    result
+  }
+
+  #[tokio::test]
+  async fn validation_model_discovery_success_and_error_paths() {
+    let result = validation_model_discovery_fixture("200 OK", r#"{"data":[{"id":"fixture-b"},{"id":" fixture-a "},{"id":"fixture-a"},{"id":""}]}"#).await;
+    assert!(result.ok);
+    assert_eq!(result.models, vec!["fixture-a".to_string(), "fixture-b".to_string()]);
+    let malformed = validation_model_discovery_fixture("200 OK", r#"{"data":{}}"#).await;
+    assert!(!malformed.ok);
+    let unauthorized = validation_model_discovery_fixture("401 Unauthorized", r#"{"error":"fixture"}"#).await;
+    assert!(!unauthorized.ok);
+    assert_eq!(unauthorized.status_code, Some(401));
+  }
+
   #[test]
   fn apply_preserves_unknown_fields_creates_backup_and_restores_official() {
     let dir = env::temp_dir().join(format!("muse_code_test_{}", crate::models::now_ms()));
