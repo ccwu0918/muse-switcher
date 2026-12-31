@@ -36,7 +36,7 @@ struct SettingsView: View {
     @State private var exportDoc: BackupDocument?
     @State private var showExporter = false
     /// Result of import / export / WebDAV, shown as an alert inside Settings.
-    @State private var result: ResultMessage?
+    @State private var outcome: ResultMessage?
 
     struct ResultMessage: Identifiable {
         let id = UUID()
@@ -60,15 +60,39 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                quickPromptSection
-                autoApproveSection
-                patrolSection
-                browsingSection
-                backupSection
-                webDavSection
-                aboutSection
-            }
+            backupDialogs(feedbackLayer)
+                .navigationTitle("設定")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("完成") { saveDav(); dismiss() } }
+                }
+                .onAppear {
+                    davURL = settings.webDav.url
+                    davUser = settings.webDav.username
+                    davFile = settings.webDav.filename
+                    davPass = store.webDavPassword
+                }
+                .sheet(item: $editingPrompt) { p in PromptEditor(prompt: p, isNew: false) }
+                .sheet(isPresented: $addingPrompt) { PromptEditor(prompt: QuickPrompt(label: "", content: ""), isNew: true) }
+        }
+    }
+
+    private var form: some View {
+        Form {
+            quickPromptSection
+            autoApproveSection
+            patrolSection
+            browsingSection
+            backupSection
+            webDavSection
+            aboutSection
+        }
+    }
+
+    /// Progress, toasts and result alerts drawn inside Settings: this view is a sheet that covers
+    /// RootView on iPhone, so anything drawn there is invisible while Settings is open.
+    private var feedbackLayer: some View {
+        form
             .disabled(store.busy)
             .overlay {
                 if store.busy {
@@ -78,37 +102,19 @@ struct SettingsView: View {
                 }
             }
             .toastOverlay(store)
-            .alert(item: $result) { r in
+            .alert(item: $outcome) { r in
                 Alert(title: Text(r.title), message: Text(r.message), dismissButton: .default(Text("好")))
             }
-            .navigationTitle("設定")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { saveDav(); dismiss() } }
-            }
-            .onAppear {
-                davURL = settings.webDav.url
-                davUser = settings.webDav.username
-                davFile = settings.webDav.filename
-                davPass = store.webDavPassword
-            }
-            .sheet(item: $editingPrompt) { p in PromptEditor(prompt: p, isNew: false) }
-            .sheet(isPresented: $addingPrompt) { PromptEditor(prompt: QuickPrompt(label: "", content: ""), isNew: true) }
-            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.data, .json, .item]) { result in
-                guard case .success(let url) = result else { return }
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                if let data = try? Data(contentsOf: url) {
-                    importedData = data
-                    passphrase = ""
-                    askImportPass = true
-                } else {
-                    result = ResultMessage(title: "無法讀取檔案", message: "請確認檔案已下載到這台裝置（iCloud 雲端檔案要先下載），再試一次。")
-                }
+    }
+
+    private func backupDialogs<V: View>(_ content: V) -> some View {
+        content
+            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.data, .json, .item]) { picked in
+                handlePickedFile(picked)
             }
             .fileExporter(isPresented: $showExporter, document: exportDoc, contentType: .data,
-                          defaultFilename: "muse-switcher-ios-\(Self.stamp()).musebackup") { result in
-                if case .success = result { store.show("已匯出加密備份") }
+                          defaultFilename: "muse-switcher-ios-\(Self.stamp()).musebackup") { saved in
+                if case .success = saved { store.show("已匯出加密備份") }
                 exportDoc = nil
             }
             .alert("輸入備份密碼", isPresented: $askImportPass) {
@@ -125,14 +131,31 @@ struct SettingsView: View {
             } message: {
                 Text("備份內含各帳號的登入 Cookie，請使用夠長的密碼，並妥善保管檔案。")
             }
-            .alert(davAction == .upload ? "上傳到 WebDAV" : "從 WebDAV 下載並匯入",
-                   isPresented: Binding(get: { davAction != nil }, set: { if !$0 { davAction = nil } })) {
+            .alert(davAlertTitle, isPresented: davAlertShown) {
                 SecureField("備份密碼", text: $passphrase)
                 Button("取消", role: .cancel) { davAction = nil }
                 Button(davAction == .upload ? "上傳" : "下載") { runDav() }
             } message: {
                 Text(davAction == .upload ? "會用這個密碼加密後再上傳。" : "請輸入這份備份的密碼。")
             }
+    }
+
+    private var davAlertTitle: String { davAction == .upload ? "上傳到 WebDAV" : "從 WebDAV 下載並匯入" }
+
+    private var davAlertShown: Binding<Bool> {
+        Binding(get: { davAction != nil }, set: { if !$0 { davAction = nil } })
+    }
+
+    private func handlePickedFile(_ picked: Result<URL, Error>) {
+        guard case .success(let url) = picked else { return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        if let data = try? Data(contentsOf: url) {
+            importedData = data
+            passphrase = ""
+            askImportPass = true
+        } else {
+            outcome = ResultMessage(title: "無法讀取檔案", message: "請確認檔案已下載到這台裝置（iCloud 雲端檔案要先下載），再試一次。")
         }
     }
 
@@ -338,10 +361,10 @@ struct SettingsView: View {
             defer { store.busy = false }
             do {
                 let r = try await store.importBackup(data, passphrase: pass)
-                result = ResultMessage(title: "匯入完成",
+                outcome = ResultMessage(title: "匯入完成",
                                        message: "新增 \(r.added) 個、更新 \(r.updated) 個帳號，寫入並確認 \(r.cookies) 筆登入 Cookie。")
             } catch {
-                result = ResultMessage(title: "匯入失敗", message: error.localizedDescription)
+                outcome = ResultMessage(title: "匯入失敗", message: error.localizedDescription)
             }
         }
     }
@@ -355,7 +378,7 @@ struct SettingsView: View {
                 exportDoc = BackupDocument(data: try await store.makeBackup(passphrase: pass))
                 showExporter = true
             } catch {
-                result = ResultMessage(title: "匯出失敗", message: error.localizedDescription)
+                outcome = ResultMessage(title: "匯出失敗", message: error.localizedDescription)
             }
         }
     }
@@ -371,14 +394,14 @@ struct SettingsView: View {
                 switch action {
                 case .upload:
                     try await store.uploadToWebDav(passphrase: pass)
-                    result = ResultMessage(title: "上傳完成", message: "已上傳加密備份到 WebDAV。")
+                    outcome = ResultMessage(title: "上傳完成", message: "已上傳加密備份到 WebDAV。")
                 case .download:
                     let r = try await store.downloadFromWebDav(passphrase: pass)
-                    result = ResultMessage(title: "匯入完成",
+                    outcome = ResultMessage(title: "匯入完成",
                                            message: "新增 \(r.added) 個、更新 \(r.updated) 個帳號，寫入並確認 \(r.cookies) 筆登入 Cookie。")
                 }
             } catch {
-                result = ResultMessage(title: action == .upload ? "上傳失敗" : "匯入失敗", message: error.localizedDescription)
+                outcome = ResultMessage(title: action == .upload ? "上傳失敗" : "匯入失敗", message: error.localizedDescription)
             }
         }
     }
