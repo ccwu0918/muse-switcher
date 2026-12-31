@@ -66,10 +66,6 @@ struct AccountListView: View {
                 }
                 .disabled(store.accounts.count < 2)
                 Spacer()
-                Button { showBatch = true } label: {
-                    Label("多帳號批次產線", systemImage: batch.isRunning ? "gearshape.2.fill" : "gearshape.2")
-                }
-                .disabled(store.accounts.isEmpty)
                 Button { Task { await patrol.runOnce(reason: .manual) } } label: {
                     if patrol.isPatrolling {
                         ProgressView()
@@ -78,6 +74,10 @@ struct AccountListView: View {
                     }
                 }
                 .disabled(store.accounts.isEmpty || patrol.isPatrolling)
+                Button { showBatch = true } label: {
+                    Label("多帳號批次產線", systemImage: batch.isRunning ? "gearshape.2.fill" : "gearshape.2")
+                }
+                .disabled(store.accounts.isEmpty)
             }
         }
         .safeAreaInset(edge: .bottom) {
