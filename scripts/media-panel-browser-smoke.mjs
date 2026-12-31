@@ -1,0 +1,105 @@
+/** Real headless Chromium DOM smoke for the panel, with injected mock IPC.
+ * Never runs the native provider transport, visits an external site, or clicks
+ * an operating-system consent dialog. Uses installed runner Chrome only.
+ */
+import {build} from "esbuild";
+import {createServer} from "node:http";
+import {mkdtemp,readFile,writeFile,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {spawn,spawnSync} from "node:child_process";
+import assert from "node:assert/strict";
+
+const browser=[process.env.CHROME_BIN,"google-chrome","google-chrome-stable","chromium"].filter(Boolean)
+  .find(path=>spawnSync(path,["--version"],{stdio:"ignore"}).status===0);
+if(!browser)throw Error("no installed Chrome/Chromium binary");
+const dir=await mkdtemp(join(tmpdir(),"muse-media-browser-"));
+const html=`<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>Media panel browser smoke</title><link rel="stylesheet" href="/styles.css"><style>body{padding:20px}.test-shell{max-width:1100px;margin:auto}</style></head>
+<body><div class="test-shell" id="panel"></div><script type="module" src="/smoke.js"></script></body></html>`;
+const harness=String.raw`
+import {createMediaPanel} from "./panel.js";
+const calls=[];let jobs=[],n=0,cancel=false;
+const origin="http://127.0.0.1:8000";
+const api={
+ list:async()=>{calls.push(["list"]);return jobs.slice();},
+ get:async id=>jobs.find(j=>j.id===id),
+ createDraft:async input=>{calls.push(["create",input]);const job={id:"fixture-"+(++n),providerId:input.providerId,operation:input.operation,state:"draft",createdAtMs:1735689600000+n,providerOrigin:origin};jobs.unshift(job);return job;},
+ submit:async input=>{calls.push(["submit",input]);if(cancel)throw Error("mock consent cancelled");const job=jobs.find(j=>j.id===input.id);Object.assign(job,{state:"queued",remoteId:"remote-"+n,pollPath:job.operation.startsWith("video.")?"/v1/videos/remote-"+n:"/v1/images/tasks/remote-"+n});return {job:{...job},status:200};},
+ poll:async id=>{calls.push(["poll",id]);const job=jobs.find(j=>j.id===id);Object.assign(job,{state:"succeeded",resultPath:"/v1/media/fixture.png"});return {job:{...job},status:200};},
+ pause:async id=>{calls.push(["pause",id]);const job=jobs.find(j=>j.id===id);job.state="polling_stopped";job.resumedState="queued";return {...job};},
+ resume:async id=>{calls.push(["resume",id]);const job=jobs.find(j=>j.id===id);job.state="queued";delete job.resumedState;return {...job};}
+};
+const check=(v,m)=>{if(!v)throw Error(m);};
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+const buttons=()=>[...document.querySelectorAll("button")];
+const byBtn=t=>buttons().find(x=>x.textContent===t);
+const choose=(s,value)=>{s.value=value;s.dispatchEvent(new Event("change",{bubbles:true}));};
+const prompt=(value)=>{const el=document.querySelector("textarea");el.value=value;el.dispatchEvent(new Event("input",{bubbles:true}));};
+function reference(){
+ const picker=document.querySelector('input[type="file"]');
+ const dt=new DataTransfer();
+ dt.items.add(new File([new Uint8Array([137,80,78,71,13,10,26,10,0])],"private.png",{type:"image/png"}));
+ picker.files=dt.files;
+ picker.dispatchEvent(new Event("change",{bubbles:true}));
+}
+const choice=op=>choose([...document.querySelectorAll("select")][1],op);
+const submit=async()=>{byBtn("建立任務並確認生成").click();await wait(50);};
+const last=(kind)=>calls.filter(x=>x[0]===kind).at(-1)?.[1];
+try{
+ const panel=createMediaPanel(api);
+ panel.mount(document.getElementById("panel"),[
+  {id:"fixture-provider",name:"本機模擬",baseUrl:origin+"/v1",model:"fixture-model",authMode:"none",hasCredential:false},
+  {id:"external",name:"不允許的外部供應商",baseUrl:"https://external.example/v1",model:"fixture",authMode:"none",hasCredential:false}
+ ],z=>z);
+ await wait(50);
+ check(calls.length===1&&calls[0][0]==="list","only metadata on mount");
+ check(document.querySelector("select").options.length===1,"external provider filtered");
+ prompt("本機文生圖");await submit();
+ check(last("create").operation==="image.generate"&&last("submit").prompt==="本機文生圖","image form values");
+ check(!("apiKey" in last("submit"))&&!("baseUrl" in last("submit")),"no raw auth or URL");
+ byBtn("暫停查詢").click();await wait(30);check(document.body.innerText.includes("已暫停查詢"),"pause state");
+ byBtn("恢復查詢").click();await wait(30);check(last("resume")==="fixture-1","resume");
+ byBtn("查詢一次").click();await wait(30);check(last("poll")==="fixture-1"&&document.body.innerText.includes("文生圖 · 成功"),"poll completes");
+ choice("image.edit");prompt("本機圖生圖");reference();await submit();
+ check(last("create").operation==="image.edit"&&last("submit").references[0].base64==="iVBORw0KGgoA","edit file input encodes bytes");
+ check(!("name" in last("submit").references[0]),"no filename sent");
+ choice("video.generate");prompt("本機文生影片");await submit();
+ check(last("create").operation==="video.generate"&&last("submit").duration===6,"video duration");
+ choice("video.first_frame");prompt("本機首幀");reference();await submit();
+ check(last("create").operation==="video.first_frame"&&last("submit").references.length===1,"first frame");
+ const prior=calls.filter(x=>x[0]==="submit").length;
+ cancel=true;choice("image.generate");prompt("取消測試");await submit();
+ check(calls.filter(x=>x[0]==="submit").length===prior+1,"cancelled action not replayed");
+ check(document.body.innerText.includes("操作未完成"),"cancellation reported");
+ check(calls.filter(x=>x[0]==="create").length===5,"one draft per explicit action");
+ document.body.dataset.test="PASS";
+ document.body.dataset.cases="4-media-operations-pause-resume-poll-cancel";
+}catch(e){document.body.dataset.test="FAIL";document.body.dataset.error=String(e);}
+`;
+let server;
+try{
+ await build({entryPoints:["src/renderer/media-panel.ts"],outfile:join(dir,"panel.js"),bundle:true,format:"esm",platform:"browser",target:"chrome120",logLevel:"error"});
+ await writeFile(join(dir,"index.html"),html);await writeFile(join(dir,"smoke.js"),harness);
+ const css=await readFile("src/renderer/styles.css");await writeFile(join(dir,"styles.css"),css);
+ const routes=new Map([["/","index.html"],["/panel.js","panel.js"],["/smoke.js","smoke.js"],["/styles.css","styles.css"]]);
+ server=createServer(async(req,res)=>{
+  const path=routes.get(req.url||"");
+  if(!path){res.writeHead(404);res.end();return;}
+  try{res.setHeader("Content-Type",path.endsWith(".js")?"text/javascript":path.endsWith(".css")?"text/css":"text/html; charset=utf-8");res.end(await readFile(join(dir,path)));}
+  catch{res.writeHead(500);res.end();}
+ });
+ await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+ const port=server.address().port;
+ const argv=["--headless","--no-sandbox","--disable-gpu","--disable-dev-shm-usage","--disable-background-networking","--disable-component-update","--disable-sync","--no-first-run","--no-default-browser-check","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1","--user-data-dir="+join(dir,"profile"),"--virtual-time-budget=10000","--dump-dom","http://127.0.0.1:"+port+"/"];
+ const proc=spawn(browser,argv,{stdio:["ignore","pipe","pipe"]});
+ let out="",err="";proc.stdout.on("data",x=>out+=x);proc.stderr.on("data",x=>err+=x);
+ const timer=setTimeout(()=>proc.kill("SIGKILL"),45000);
+ const code=await new Promise((resolve,reject)=>{proc.once("error",reject);proc.once("close",resolve);});clearTimeout(timer);
+ assert.equal(code,0,err.slice(-1500));
+ assert(out.includes('data-test="PASS"'),out.match(/data-error="[^"]*"/)?.[0]||out.slice(-1500));
+ assert(out.includes('data-cases="4-media-operations-pause-resume-poll-cancel"'));
+ console.log("PASS Chromium real DOM: four operations, reference picker, pause/resume/poll, cancelled mock consent, no automatic submission");
+}finally{
+ if(server)await new Promise(resolve=>server.close(resolve));
+ await rm(dir,{force:true,recursive:true});
+}
