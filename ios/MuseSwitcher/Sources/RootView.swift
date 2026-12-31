@@ -36,20 +36,38 @@ struct RootView: View {
         .onChange(of: colorScheme) { _, _ in
             if store.state.settings.darkMode == "system" { pool.applyDarkModeToAll() }
         }
-        .overlay(alignment: .bottom) {
-            if let msg = store.toast {
-                Text(msg)
-                    .font(.callout)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(.bottom, 24)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .onTapGesture { store.toast = nil }
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: store.toast)
+        .toastOverlay(store)
     }
+}
+
+/// The toast at the bottom of the screen. Sheets (Settings, account editor) cover RootView on
+/// iPhone, so each sheet that triggers messages applies this too; otherwise its messages are
+/// drawn underneath the sheet and the user sees nothing.
+struct ToastOverlay: ViewModifier {
+    @ObservedObject var store: AppStore
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .bottom) {
+                if let msg = store.toast {
+                    Text(msg)
+                        .font(.callout)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 24)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .onTapGesture { store.toast = nil }
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: store.toast)
+    }
+}
+
+extension View {
+    func toastOverlay(_ store: AppStore) -> some View { modifier(ToastOverlay(store: store)) }
 }
 
 struct PopupSheet: View {

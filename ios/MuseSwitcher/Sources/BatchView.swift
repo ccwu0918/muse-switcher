@@ -131,6 +131,7 @@ struct BatchView: View {
                         .disabled(batch.isRunning || jobs.isEmpty)
                 }
             }
+            .toastOverlay(store)
             .navigationTitle("多帳號批次產線")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -35,6 +35,14 @@ struct SettingsView: View {
     @State private var askExportPass = false
     @State private var exportDoc: BackupDocument?
     @State private var showExporter = false
+    /// Result of import / export / WebDAV, shown as an alert inside Settings.
+    @State private var result: ResultMessage?
+
+    struct ResultMessage: Identifiable {
+        let id = UUID()
+        let title: String
+        let message: String
+    }
 
     // WebDAV
     @State private var davURL = ""
@@ -61,6 +69,18 @@ struct SettingsView: View {
                 webDavSection
                 aboutSection
             }
+            .disabled(store.busy)
+            .overlay {
+                if store.busy {
+                    ProgressView("處理中…")
+                        .padding(20)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                }
+            }
+            .toastOverlay(store)
+            .alert(item: $result) { r in
+                Alert(title: Text(r.title), message: Text(r.message), dismissButton: .default(Text("好")))
+            }
             .navigationTitle("設定")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -83,7 +103,7 @@ struct SettingsView: View {
                     passphrase = ""
                     askImportPass = true
                 } else {
-                    store.show("無法讀取這個檔案")
+                    result = ResultMessage(title: "無法讀取檔案", message: "請確認檔案已下載到這台裝置（iCloud 雲端檔案要先下載），再試一次。")
                 }
             }
             .fileExporter(isPresented: $showExporter, document: exportDoc, contentType: .data,
@@ -318,9 +338,10 @@ struct SettingsView: View {
             defer { store.busy = false }
             do {
                 let r = try await store.importBackup(data, passphrase: pass)
-                store.show("匯入完成：新增 \(r.added) 個、更新 \(r.updated) 個帳號，寫入並確認 \(r.cookies) 筆登入 Cookie")
+                result = ResultMessage(title: "匯入完成",
+                                       message: "新增 \(r.added) 個、更新 \(r.updated) 個帳號，寫入並確認 \(r.cookies) 筆登入 Cookie。")
             } catch {
-                store.show(error.localizedDescription)
+                result = ResultMessage(title: "匯入失敗", message: error.localizedDescription)
             }
         }
     }
@@ -334,7 +355,7 @@ struct SettingsView: View {
                 exportDoc = BackupDocument(data: try await store.makeBackup(passphrase: pass))
                 showExporter = true
             } catch {
-                store.show(error.localizedDescription)
+                result = ResultMessage(title: "匯出失敗", message: error.localizedDescription)
             }
         }
     }
@@ -350,13 +371,14 @@ struct SettingsView: View {
                 switch action {
                 case .upload:
                     try await store.uploadToWebDav(passphrase: pass)
-                    store.show("已上傳加密備份到 WebDAV")
+                    result = ResultMessage(title: "上傳完成", message: "已上傳加密備份到 WebDAV。")
                 case .download:
                     let r = try await store.downloadFromWebDav(passphrase: pass)
-                    store.show("匯入完成：新增 \(r.added) 個、更新 \(r.updated) 個帳號")
+                    result = ResultMessage(title: "匯入完成",
+                                           message: "新增 \(r.added) 個、更新 \(r.updated) 個帳號，寫入並確認 \(r.cookies) 筆登入 Cookie。")
                 }
             } catch {
-                store.show(error.localizedDescription)
+                result = ResultMessage(title: action == .upload ? "上傳失敗" : "匯入失敗", message: error.localizedDescription)
             }
         }
     }

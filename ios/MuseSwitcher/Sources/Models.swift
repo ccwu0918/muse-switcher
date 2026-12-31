@@ -185,6 +185,43 @@ struct BackupEnvelope: Codable {
     var ciphertext: String
     var exportedAtMs: Int64 = nowMs()
     var summary: BackupSummary = BackupSummary()
+
+    enum CodingKeys: String, CodingKey {
+        case format, version, kdf, iterations, cipher, salt, iv, tag, ciphertext, exportedAtMs, summary
+    }
+}
+
+// Lenient decoding (in an extension so the memberwise init stays): only the encryption fields
+// are required. The macOS app writes no `version` or `cipher` and its summary differs from the
+// desktop's; the synthesized decoder rejected those files before the password was ever checked.
+extension BackupEnvelope {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        format = try c.decode(String.self, forKey: .format)
+        version = c.value(.version, 1)
+        kdf = c.value(.kdf, "pbkdf2-sha256")
+        iterations = c.value(.iterations, 120_000) // macOS default when the field is missing
+        cipher = c.value(.cipher, "AES-256-GCM")
+        salt = try c.decode(String.self, forKey: .salt)
+        iv = try c.decode(String.self, forKey: .iv)
+        tag = try c.decode(String.self, forKey: .tag)
+        ciphertext = try c.decode(String.self, forKey: .ciphertext)
+        exportedAtMs = c.value(.exportedAtMs, nowMs())
+        summary = c.value(.summary, BackupSummary())
+    }
+}
+
+extension BackupSummary {
+    enum CodingKeys: String, CodingKey { case accountCount, cookieAccountCount, groupCount, skillCount, pluginCount }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        accountCount = c.value(.accountCount, 0)
+        cookieAccountCount = c.value(.cookieAccountCount, 0)
+        groupCount = c.value(.groupCount, 0)
+        skillCount = c.value(.skillCount, 0)
+        pluginCount = c.value(.pluginCount, 0)
+    }
 }
 
 struct BackupAccountDto: Codable {
