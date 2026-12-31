@@ -14,6 +14,10 @@ export interface MediaJob {
   state: MediaState;
   createdAtMs: number;
   remoteId?: string;
+  /** Wire adapter binds a submitted job to this origin; no credentials or query strings. */
+  providerOrigin?: string;
+  /** Same-origin result path persisted for later download. */
+  resultPath?: string;
   pollPath?: string;
   contentPath?: string;
   resumedState?: "queued" | "running";
@@ -117,3 +121,4 @@ export function safeMuseMediaResult(baseUrl: string, raw: string): string | null
     return result.href;
   } catch { return null; }
 }
+
