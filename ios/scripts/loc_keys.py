@@ -1,7 +1,7 @@
 """Localization helper for the iOS app. Tokenize Swift sources, find CJK string literals, wrap String-typed ones in
 String(localized:), and emit the localization keys (with format specifiers)."""
 import re, glob, json, sys, os
-LSK = re.compile(r'(?:\bText|\bLabel|\bButton|\bToggle|\bSection|\bStepper|\bPicker|\bLabeledContent|\.navigationTitle|\.confirmationDialog|\.alert|\bTextField|\bSecureField|\bLink|\bMenu|\bProgressView|\bDisclosureGroup|\bContentUnavailableView|String\(localized:)\(?\s*$')
+LSK = re.compile(r'(?:\bText|\bLabel|\bButton|\bToggle|\bSection|\bStepper|\bPicker|\bLabeledContent|\.navigationTitle|\.confirmationDialog|\.alert|\bTextField|\bSecureField|\bLink|\bMenu|\bProgressView|\bDisclosureGroup|\bContentUnavailableView|String\(localized:|\btitle:|\btext:)\(?\s*$')
 CJK = re.compile(r'[\u3000-\u9fff\uff00-\uffef]')
 INT_HINT = re.compile(r'(count|^r$|^e$|^rem$|^n \+ 1$|checked|refreshed|^code$|added|updated|cookies|repeatCount|maxParallel|minRemainingPercent|cooldownMinutes|jobTimeoutMinutes|^done$|^failed$|^running$|Minutes|Count|Percent|Interval|^i$|^n$|^index$|Warm|total)', re.I)
 

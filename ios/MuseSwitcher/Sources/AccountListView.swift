@@ -11,6 +11,8 @@ struct AccountListView: View {
     @State private var search = ""
     @State private var confirmDelete: AccountRecord?
     @State private var confirmSignOut: AccountRecord?
+    @State private var showHelp = false
+    @AppStorage("seenListHelp") private var seenListHelp = false
 
     private var filtered: [AccountRecord] {
         let q = search.trimmingCharacters(in: .whitespaces).lowercased()
@@ -21,6 +23,47 @@ struct AccountListView: View {
                 || a.tags.contains { $0.lowercased().contains(q) }
                 || a.note.lowercased().contains(q)
         }
+    }
+
+    /// Labeled buttons, spread across the width so each has a large, separate tap area.
+    private var bottomBar: some View {
+        VStack(spacing: 0) {
+            if patrol.isPatrolling || batch.isRunning {
+                VStack(spacing: 2) {
+                    if patrol.isPatrolling { Text(patrol.progressText) }
+                    if batch.isRunning { Text("批次產線：\(batch.statusLine)") }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+            }
+            Divider()
+            HStack(spacing: 0) {
+                BarButton(title: "最多額度", systemImage: "bolt.fill") { store.switchToBestQuota() }
+                    .disabled(store.accounts.count < 2)
+                Divider().frame(height: 32)
+                if patrol.isPatrolling {
+                    BarButton(title: "停止巡檢", systemImage: "stop.circle.fill", tint: .red) { patrol.cancel() }
+                } else {
+                    BarButton(title: "巡檢", systemImage: "checklist") {
+                        Task { await patrol.runOnce(reason: .manual) }
+                    }
+                    .disabled(store.accounts.isEmpty)
+                }
+                Divider().frame(height: 32)
+                Group {
+                    if batch.isRunning {
+                        BarButton(title: "批次執行中", systemImage: "gearshape.2.fill") { showBatch = true }
+                    } else {
+                        BarButton(title: "批次產線", systemImage: "gearshape.2") { showBatch = true }
+                    }
+                }
+                .disabled(store.accounts.isEmpty)
+            }
+            .padding(.top, 4)
+        }
+        .background(.bar)
     }
 
     var body: some View {
@@ -57,44 +100,17 @@ struct AccountListView: View {
         .navigationTitle("Muse 帳號")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { showHelp = true } label: { Image(systemName: "questionmark.circle") }
+                    .accessibilityLabel(String(localized: "使用說明"))
                 Button { showSettings = true } label: { Image(systemName: "gearshape") }
                     .accessibilityLabel(String(localized: "設定"))
                 Button { showAdd = true } label: { Image(systemName: "plus") }
                     .accessibilityLabel(String(localized: "新增帳號"))
             }
-            ToolbarItemGroup(placement: .bottomBar) {
-                Button { store.switchToBestQuota() } label: {
-                    Label("切換到額度最多的帳號", systemImage: "bolt.fill")
-                }
-                .disabled(store.accounts.count < 2)
-                Spacer()
-                Button { Task { await patrol.runOnce(reason: .manual) } } label: {
-                    if patrol.isPatrolling {
-                        ProgressView()
-                    } else {
-                        Label("立即巡檢所有帳號", systemImage: "checklist")
-                    }
-                }
-                .disabled(store.accounts.isEmpty || patrol.isPatrolling)
-                Button { showBatch = true } label: {
-                    Label("多帳號批次產線", systemImage: batch.isRunning ? "gearshape.2.fill" : "gearshape.2")
-                }
-                .disabled(store.accounts.isEmpty)
-            }
         }
-        .safeAreaInset(edge: .bottom) {
-            if patrol.isPatrolling || batch.isRunning {
-                VStack(spacing: 2) {
-                    if patrol.isPatrolling { Text(patrol.progressText) }
-                    if batch.isRunning { Text("批次產線：\(batch.statusLine)") }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-                .background(.bar)
-            }
-        }
+        .safeAreaInset(edge: .bottom) { bottomBar }
+        .sheet(isPresented: $showHelp) { ListHelpSheet() }
+        .onAppear { if !seenListHelp { seenListHelp = true; showHelp = true } }
         .sheet(isPresented: $showBatch) {
             BatchView()
         }
@@ -212,5 +228,73 @@ extension Color {
         Scanner(string: s).scanHexInt64(&v)
         if s.count != 6 { v = 0x0064E0 }
         self.init(red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255, blue: Double(v & 0xFF) / 255)
+    }
+}
+
+/// Icon with a short caption underneath; fills its share of the bar.
+struct BarButton: View {
+    let title: LocalizedStringKey
+    let systemImage: String
+    var tint: Color? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: systemImage).font(.title3)
+                Text(title).font(.caption2).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .tint(tint)
+        .foregroundStyle(tint ?? Color.accentColor)
+    }
+}
+
+/// What each button does. Opens once on first launch; the ? button shows it again.
+struct ListHelpSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("帳號清單下方") {
+                    HelpRow(icon: "bolt.fill", title: "最多額度", text: "切換到目前剩餘額度最多的帳號。")
+                    HelpRow(icon: "checklist", title: "巡檢", text: "依序開啟每個帳號，確認是否仍登入並更新額度。巡檢中會變成「停止巡檢」，再按一次即可停止。")
+                    HelpRow(icon: "gearshape.2", title: "批次產線", text: "把提示詞排入佇列，自動交給多個帳號執行；也能讓每個帳號各做一次同一件事。")
+                }
+                Section("帳號頁面上方") {
+                    HelpRow(icon: "chevron.backward", title: "上一頁", text: "回到 Muse 網頁的上一頁。")
+                    HelpRow(icon: "arrow.clockwise", title: "重新整理", text: "重新載入目前的 Muse 網頁。")
+                    HelpRow(icon: "house", title: "Muse 首頁", text: "回到 Muse 首頁。")
+                    HelpRow(icon: "ellipsis.circle", title: "功能", text: "快捷指令、跨帳號接續對話、切換到額度最多的帳號。")
+                }
+                Section {
+                    Text("之後可以按右上角的 ? 再看一次這份說明。").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("使用說明")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("知道了") { dismiss() } } }
+        }
+    }
+}
+
+private struct HelpRow: View {
+    let icon: String
+    let title: LocalizedStringKey
+    let text: LocalizedStringKey
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon).foregroundStyle(Color.accentColor).frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.body.weight(.semibold))
+                Text(text).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
     }
 }

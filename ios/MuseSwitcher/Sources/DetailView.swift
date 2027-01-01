@@ -53,25 +53,30 @@ struct DetailView: View {
                 .accessibilityLabel(String(localized: "Muse 首頁"))
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
+            // One labeled menu instead of three bare icons, so each action says what it does.
             Menu {
-                ForEach(store.state.settings.quickPrompts) { p in
-                    Button(p.label) { Task { await store.insertQuickPrompt(p) } }
+                Menu {
+                    ForEach(store.state.settings.quickPrompts) { p in
+                        Button(p.label) { Task { await store.insertQuickPrompt(p) } }
+                    }
+                    if store.state.settings.quickPrompts.isEmpty {
+                        Text("尚無快捷指令，可在設定中新增")
+                    }
+                } label: {
+                    Label("快捷指令", systemImage: "text.bubble")
                 }
-                if store.state.settings.quickPrompts.isEmpty {
-                    Text("尚無快捷指令，可在設定中新增")
+                Button { showContinue = true } label: {
+                    Label("跨帳號接續對話", systemImage: "arrow.triangle.branch")
                 }
+                .disabled(store.accounts.count < 2)
+                Button { store.switchToBestQuota() } label: {
+                    Label("切換到額度最多的帳號", systemImage: "bolt.fill")
+                }
+                .disabled(store.accounts.count < 2)
             } label: {
-                Image(systemName: "text.bubble")
+                Label("功能", systemImage: "ellipsis.circle")
+                    .labelStyle(.titleAndIcon)
             }
-            .accessibilityLabel(String(localized: "快捷指令"))
-
-            Button { showContinue = true } label: { Image(systemName: "arrow.triangle.branch") }
-                .disabled(store.accounts.count < 2)
-                .accessibilityLabel(String(localized: "跨帳號接續對話"))
-
-            Button { store.switchToBestQuota() } label: { Image(systemName: "bolt.fill") }
-                .disabled(store.accounts.count < 2)
-                .accessibilityLabel(String(localized: "切換到額度最多的帳號"))
         }
     }
 }

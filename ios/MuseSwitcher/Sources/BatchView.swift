@@ -209,12 +209,26 @@ private struct JobRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon).foregroundStyle(color).frame(width: 20)
+            Group {
+                if job.status == .running {
+                    // Spinner while Muse is working on this job.
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: icon).foregroundStyle(color)
+                }
+            }
+            .frame(width: 20)
             VStack(alignment: .leading, spacing: 3) {
                 Text("\(index). \(job.prompt)").lineLimit(2)
                 HStack(spacing: 6) {
                     Text(job.statusText).foregroundStyle(color)
                     if let alias = job.accountAlias ?? job.pinnedAlias { Text("・\(alias)") }
+                    if job.status == .running, let started = job.startedAtMs {
+                        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                            Text("・已執行 \(Self.elapsed(from: started, now: ctx.date))")
+                                .monospacedDigit()
+                        }
+                    }
                 }
                 .font(.caption)
                 if let err = job.error, job.status != .done {
@@ -223,6 +237,11 @@ private struct JobRow: View {
             }
         }
         .contentShape(Rectangle())
+    }
+
+    static func elapsed(from startMs: Int64, now: Date) -> String {
+        let secs = max(0, Int(now.timeIntervalSince1970) - Int(startMs / 1000))
+        return String(format: "%d:%02d", secs / 60, secs % 60)
     }
 
     private var icon: String {

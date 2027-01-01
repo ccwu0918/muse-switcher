@@ -106,6 +106,7 @@ final class PatrolService: ObservableObject {
     enum Reason { case manual, timer, background }
 
     func cancel() {
+        if isPatrolling { progressText = String(localized: "正在停止巡檢…") }
         runTask?.cancel()
     }
 
