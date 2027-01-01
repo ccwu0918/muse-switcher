@@ -1,0 +1,194 @@
+name: MUSE2API beta test packages
+on:
+  push:
+    branches:
+      - integration/muse2api-media-dev
+    paths:
+      - '.github/workflows/muse2api-beta-package.yml'
+      - 'scripts/muse2api-test-package*.mjs'
+      - 'scripts/build-app.sh'
+      - 'src/**'
+      - 'macos/**'
+      - 'windows/**'
+      - 'icons/**'
+      - 'tools/**'
+      - 'package*.json'
+      - 'vite*.ts'
+      - 'tsconfig*.json'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    # The author's fork and integration branch only. Never build/tag/publish a Release.
+    if: github.repository == 'ccwu0918/muse-switcher' && github.ref == 'refs/heads/integration/muse2api-media-dev'
+    name: test-package-${{ matrix.platform }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            arch: x64
+            runner: ubuntu-24.04
+          - platform: windows
+            arch: x64
+            runner: windows-latest
+          - platform: macos
+            arch: arm64
+            runner: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - name: Frontend regression, packaging tests and built UI
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run audit:gate
+          npm run typecheck
+          npm test
+          node --test scripts/muse2api-test-package.test.mjs
+          npm run build:ui
+          npm run build:mobile
+          node scripts/muse2api-test-package.mjs check-ui dist-renderer dist-mobile
+      - name: Linux native dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev file
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.platform != 'macos'
+      - uses: swatinem/rust-cache@v2
+        if: matrix.platform != 'macos'
+        with:
+          workspaces: windows/src-tauri
+          key: muse2api-beta-test-package
+      - name: Build Linux packages
+        if: matrix.platform == 'linux'
+        shell: bash
+        working-directory: windows
+        run: |
+          set -euo pipefail
+          npx --yes @tauri-apps/cli@2 build --bundles deb,appimage
+      - name: Verify actual Linux packages and stage checksums
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          debs=(windows/src-tauri/target/release/bundle/deb/*.deb)
+          images=(windows/src-tauri/target/release/bundle/appimage/*.AppImage)
+          [[ "${#debs[@]}" -eq 1 && -f "${debs[0]}" ]]
+          [[ "${#images[@]}" -eq 1 && -f "${images[0]}" ]]
+          test "$(dpkg-deb -f "${debs[0]}" Architecture)" = amd64
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          dpkg-deb -x "${debs[0]}" "$work/deb"
+          node scripts/muse2api-test-package.mjs check-mobile dist-mobile "$work/deb"
+          test -x "$work/deb/usr/bin/muse-switcher"
+          file "$work/deb/usr/bin/muse-switcher"
+          mkdir "$work/appimage"
+          image="$(realpath "${images[0]}")"
+          # Extract the runtime's embedded filesystem; do not start AppRun or the app.
+          (cd "$work/appimage" && "$image" --appimage-extract >/dev/null)
+          node scripts/muse2api-test-package.mjs check-mobile dist-mobile "$work/appimage/squashfs-root"
+          node scripts/muse2api-test-package.mjs collect linux x64 dist-muse2api-beta "${debs[0]}" "${images[0]}"
+      - name: Build Windows NSIS installer
+        if: matrix.platform == 'windows'
+        working-directory: windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          npx --yes @tauri-apps/cli@2 build --bundles nsis
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify actual NSIS payload and stage checksums
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installers = @(Get-ChildItem -File windows/src-tauri/target/release/bundle/nsis -Filter "*-setup.exe")
+          if ($installers.Count -ne 1) { throw "Expected one NSIS installer" }
+          $installer = $installers[0].FullName
+          $sevenZip = Join-Path $env:ProgramFiles "7-Zip/7z.exe"
+          if (!(Test-Path -LiteralPath $sevenZip)) { throw "7-Zip unavailable" }
+          $work = Join-Path $env:RUNNER_TEMP ("nsis-check-" + [guid]::NewGuid().ToString())
+          New-Item -ItemType Directory -Path $work | Out-Null
+          try {
+            & $sevenZip x "-o$work" -y $installer
+            if ($LASTEXITCODE -ne 0) { throw "NSIS extraction failed" }
+            node scripts/muse2api-test-package.mjs check-mobile dist-mobile $work
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $binary = Get-Item -LiteralPath "windows/src-tauri/target/release/muse-switcher.exe"
+            $expected = (Get-FileHash -LiteralPath $binary.FullName -Algorithm SHA256).Hash
+            $matches = @(Get-ChildItem -LiteralPath $work -File -Recurse -Filter "*.exe" |
+              Where-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash -eq $expected })
+            if ($matches.Count -ne 1) { throw "Could not verify exactly one packaged app binary" }
+            node scripts/muse2api-test-package.mjs collect windows x64 dist-muse2api-beta $installer
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -LiteralPath $work -Recurse -Force
+          }
+      - name: Build macOS native app
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          npm run build:app
+      - name: Make headless test DMG and ZIP, verify both payloads
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$PWD/dist/Muse Switcher.app"
+          codesign --verify --deep --strict "$app"
+          node scripts/muse2api-test-package.mjs check-tree dist-renderer "$app/Contents/Resources/ui"
+          node scripts/muse2api-test-package.mjs check-tree dist-mobile "$app/Contents/Resources/mobile"
+          work="$(mktemp -d)"
+          mount="$work/mount"
+          attached=0
+          cleanup() {
+            if [ "$attached" = 1 ]; then
+              hdiutil detach "$mount" -quiet || hdiutil detach "$mount" -force -quiet || true
+            fi
+            rm -rf "$work"
+          }
+          trap cleanup EXIT
+          mkdir "$work/stage" "$mount" "$work/zip"
+          ditto "$app" "$work/stage/Muse Switcher.app"
+          ln -s /Applications "$work/stage/Applications"
+          # No Finder automation or production notarization; CI test artifacts only.
+          hdiutil create -volname "Muse Switcher Test" -srcfolder "$work/stage" -format UDZO "$work/test.dmg"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$work/test.zip"
+          ditto -x -k "$work/test.zip" "$work/zip"
+          zipapp="$work/zip/Muse Switcher.app"
+          codesign --verify --deep --strict "$zipapp"
+          node scripts/muse2api-test-package.mjs check-tree dist-renderer "$zipapp/Contents/Resources/ui"
+          node scripts/muse2api-test-package.mjs check-tree dist-mobile "$zipapp/Contents/Resources/mobile"
+          hdiutil verify "$work/test.dmg"
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount" "$work/test.dmg"
+          attached=1
+          dmgapp="$mount/Muse Switcher.app"
+          codesign --verify --deep --strict "$dmgapp"
+          node scripts/muse2api-test-package.mjs check-tree dist-renderer "$dmgapp/Contents/Resources/ui"
+          node scripts/muse2api-test-package.mjs check-tree dist-mobile "$dmgapp/Contents/Resources/mobile"
+          hdiutil detach "$mount" -quiet
+          attached=0
+          node scripts/muse2api-test-package.mjs collect macos arm64 dist-muse2api-beta "$work/test.dmg" "$work/test.zip"
+      - name: Reverify exact artifact file set and SHA-256
+        shell: bash
+        run: node scripts/muse2api-test-package.mjs verify dist-muse2api-beta
+      - name: Upload test artifacts (not a Release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: muse2api-v0.5.0-beta.1-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: dist-muse2api-beta/*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
