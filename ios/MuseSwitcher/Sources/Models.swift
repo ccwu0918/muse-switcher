@@ -121,10 +121,10 @@ struct QuickPrompt: Codable, Identifiable, Equatable, Hashable {
     }
 
     static let defaults: [QuickPrompt] = [
-        QuickPrompt(id: "qp-summary", label: "總結重點", content: "請把以上內容整理成 3～5 條核心結論，以及下一步的行動項目。"),
-        QuickPrompt(id: "qp-polish", label: "潤飾文字", content: "請幫我把下面這段文字改寫得更清楚、自然、簡潔："),
-        QuickPrompt(id: "qp-translate", label: "中英互譯", content: "請將以下內容自然、道地地翻譯成英文（若原文是英文，則翻譯成台灣用語的繁體中文）："),
-        QuickPrompt(id: "qp-review", label: "程式碼審查", content: "請以資深工程師的角度審查以下方案或程式碼，只列出高優先順序的風險與最小幅度的修改建議："),
+        QuickPrompt(id: "qp-summary", label: String(localized: "總結重點"), content: String(localized: "請把以上內容整理成 3～5 條核心結論，以及下一步的行動項目。")),
+        QuickPrompt(id: "qp-polish", label: String(localized: "潤飾文字"), content: String(localized: "請幫我把下面這段文字改寫得更清楚、自然、簡潔：")),
+        QuickPrompt(id: "qp-translate", label: String(localized: "中英互譯"), content: String(localized: "請將以下內容自然、道地地翻譯成英文（若原文是英文，則翻譯成台灣用語的繁體中文）：")),
+        QuickPrompt(id: "qp-review", label: String(localized: "程式碼審查"), content: String(localized: "請以資深工程師的角度審查以下方案或程式碼，只列出高優先順序的風險與最小幅度的修改建議：")),
     ]
 }
 
@@ -430,6 +430,9 @@ struct BatchJob: Codable, Identifiable, Equatable {
     var status: Status = .pending
     var accountId: String?
     var accountAlias: String?
+    /// Set for "each account once" jobs: only this account may run the job.
+    var pinnedAccountId: String?
+    var pinnedAlias: String?
     var createdAtMs: Int64 = nowMs()
     var startedAtMs: Int64?
     var finishedAtMs: Int64?
@@ -438,11 +441,11 @@ struct BatchJob: Codable, Identifiable, Equatable {
 
     var statusText: String {
         switch status {
-        case .pending: return "等待中"
-        case .running: return "執行中"
-        case .waitingApproval: return "等待核准"
-        case .done: return "完成"
-        case .failed: return "失敗"
+        case .pending: return String(localized: "等待中")
+        case .running: return String(localized: "執行中")
+        case .waitingApproval: return String(localized: "等待核准")
+        case .done: return String(localized: "完成")
+        case .failed: return String(localized: "失敗")
         }
     }
 }

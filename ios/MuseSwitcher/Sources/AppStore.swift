@@ -53,7 +53,7 @@ final class AppStore: ObservableObject {
     /// One-time conversion of Simplified-Chinese quick prompts (imported from the
     /// desktop backup) into Taiwan Traditional Chinese.
     private func migrateToTaiwanChinese() {
-        guard !state.settings.zhTWMigrated else { return }
+        guard !state.settings.zhTWMigrated, AppLanguage.convertsToTraditional else { return }
         state.settings.quickPrompts = state.settings.quickPrompts.map(Self.taiwanized)
         for i in state.accounts.indices {
             state.accounts[i].alias = state.accounts[i].alias.zhTW
@@ -179,7 +179,7 @@ final class AppStore: ObservableObject {
             pool.setActive(state.activeAccountId)
         }
         save()
-        show("已刪除帳號「\(acc.alias)」")
+        show(String(localized: "已刪除帳號「\(acc.alias)」"))
     }
 
     func signOut(_ id: String) async {
@@ -190,7 +190,7 @@ final class AppStore: ObservableObject {
             state.accounts[i].quota = nil
         }
         save()
-        show("已清除「\(acc.alias)」在這台裝置上的登入資料")
+        show(String(localized: "已清除「\(acc.alias)」在這台裝置上的登入資料"))
     }
 
     // MARK: - Bridge updates
@@ -204,15 +204,15 @@ final class AppStore: ObservableObject {
         if prevAuth != authState {
             save()
             if authState == "logged_out", prevAuth == "authenticated" {
-                notify(title: "Muse 帳號已登出", body: "「\(state.accounts[i].alias)」需要重新登入。")
+                notify(title: String(localized: "Muse 帳號已登出"), body: String(localized: "「\(state.accounts[i].alias)」需要重新登入。"))
             }
         }
         let alias = state.accounts[i].alias
         let isActive = accountId == state.activeAccountId
         if prevBot == "working" && botState == "idle" && (!isActive || !appIsActive) {
-            notify(title: "Muse 已完成回覆", body: "「\(alias)」的回覆已完成。")
+            notify(title: String(localized: "Muse 已完成回覆"), body: String(localized: "「\(alias)」的回覆已完成。"))
         } else if prevBot != "needs_auth" && botState == "needs_auth" && (!isActive || !appIsActive) {
-            notify(title: "Muse 等待你核准", body: "「\(alias)」需要你確認工具權限。")
+            notify(title: String(localized: "Muse 等待你核准"), body: String(localized: "「\(alias)」需要你確認工具權限。"))
         }
     }
 
@@ -234,7 +234,7 @@ final class AppStore: ObservableObject {
         if state.autoApproveLog.count > 100 { state.autoApproveLog.removeLast(state.autoApproveLog.count - 100) }
         save()
         if !appIsActive || accountId != state.activeAccountId {
-            notify(title: "已自動核准工具權限", body: "「\(acc.alias)」：\(label.zhTW.isEmpty ? "允許" : label.zhTW)")
+            notify(title: String(localized: "已自動核准工具權限"), body: String(localized: "「\(acc.alias)」：\(label.zhTW.isEmpty ? String(localized: "允許") : label.zhTW)"))
         }
     }
 
@@ -243,10 +243,12 @@ final class AppStore: ObservableObject {
         save()
     }
 
-    func notify(title: String, body: String) {
+    /// In the foreground this shows a toast; `alwaysBanner` also posts a system banner
+    /// (shown in the foreground too) for events worth noticing, such as a finished batch.
+    func notify(title: String, body: String, alwaysBanner: Bool = false) {
         if appIsActive {
-            show("\(title)：\(body)")
-            return
+            show(String(localized: "\(title)：\(body)"))
+            if !alwaysBanner { return }
         }
         guard state.settings.notificationsEnabled else { return }
         let content = UNMutableNotificationContent()
@@ -261,18 +263,28 @@ final class AppStore: ObservableObject {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
 
+    /// Asks once for permission to notify, when notifications are on in Settings.
+    func requestNotificationPermissionIfNeeded() {
+        guard state.settings.notificationsEnabled else { return }
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            if settings.authorizationStatus == .notDetermined {
+                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+            }
+        }
+    }
+
     // MARK: - Routing
 
     func switchToBestQuota() {
         guard let best = AccountRouting.pickBestQuotaAccount(state.accounts, excluding: state.activeAccountId) else {
-            show("沒有其他可切換的帳號")
+            show(String(localized: "沒有其他可切換的帳號"))
             return
         }
         setActive(best.id)
         if let rem = best.remainingPercent {
-            show("已切換到額度最多的帳號「\(best.alias)」（剩餘 \(rem)%）")
+            show(String(localized: "已切換到額度最多的帳號「\(best.alias)」（剩餘 \(rem)%）"))
         } else {
-            show("已切換到「\(best.alias)」（尚未取得額度）")
+            show(String(localized: "已切換到「\(best.alias)」（尚未取得額度）"))
         }
     }
 
@@ -285,7 +297,7 @@ final class AppStore: ObservableObject {
             target = AccountRouting.pickBestQuotaAccount(state.accounts, excluding: source.id)
         }
         guard let target, target.id != source.id else {
-            show("沒有其他可接續的帳號")
+            show(String(localized: "沒有其他可接續的帳號"))
             return
         }
         busy = true
@@ -295,10 +307,10 @@ final class AppStore: ObservableObject {
         setActive(target.id)
         let ok = await pool.injectText(into: target, text: prompt)
         if ok {
-            show("已把對話內容帶到「\(target.alias)」的輸入欄位，確認後按傳送")
+            show(String(localized: "已把對話內容帶到「\(target.alias)」的輸入欄位，確認後按傳送"))
         } else {
             UIPasteboard.general.string = prompt
-            show("無法自動填入，已將接續內容複製到剪貼簿，請在「\(target.alias)」貼上")
+            show(String(localized: "無法自動填入，已將接續內容複製到剪貼簿，請在「\(target.alias)」貼上"))
         }
     }
 
@@ -307,7 +319,7 @@ final class AppStore: ObservableObject {
         let ok = await pool.injectText(into: acc, text: prompt.content)
         if !ok {
             UIPasteboard.general.string = prompt.content
-            show("無法自動填入，已複製到剪貼簿")
+            show(String(localized: "無法自動填入，已複製到剪貼簿"))
         }
     }
 

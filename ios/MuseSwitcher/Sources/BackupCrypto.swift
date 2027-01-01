@@ -22,14 +22,14 @@ enum BackupCrypto {
 
         var errorDescription: String? {
             switch self {
-            case .shortPassphrase: return "密碼至少需要 4 個字元"
-            case .invalidFormat: return "這不是 Muse Switcher 加密備份檔（.musebackup），或檔案已損毀"
-            case .unsupportedFormat(let f): return "不支援的備份檔格式：\(f)"
-            case .iterationsOutOfRange: return "備份加密迭代次數超出安全範圍（10,000～1,000,000）"
-            case .badHeader: return "備份檔加密標頭無效"
-            case .wrongPassphrase: return "密碼錯誤，或備份檔已損毀。請確認是匯出這份備份時設定的密碼（區分大小寫）。"
-            case .parseFailed(let m): return "解密後的內容無法解析：\(m)"
-            case .keyDerivationFailed: return "金鑰產生失敗"
+            case .shortPassphrase: return String(localized: "密碼至少需要 4 個字元")
+            case .invalidFormat: return String(localized: "這不是 Muse Switcher 加密備份檔（.musebackup），或檔案已損毀")
+            case .unsupportedFormat(let f): return String(localized: "不支援的備份檔格式：\(f)")
+            case .iterationsOutOfRange: return String(localized: "備份加密迭代次數超出安全範圍（10,000～1,000,000）")
+            case .badHeader: return String(localized: "備份檔加密標頭無效")
+            case .wrongPassphrase: return String(localized: "密碼錯誤，或備份檔已損毀。請確認是匯出這份備份時設定的密碼（區分大小寫）。")
+            case .parseFailed(let m): return String(localized: "解密後的內容無法解析：\(m)")
+            case .keyDerivationFailed: return String(localized: "金鑰產生失敗")
             }
         }
     }

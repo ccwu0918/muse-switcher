@@ -11,9 +11,9 @@ enum WebDavSync {
 
         var errorDescription: String? {
             switch self {
-            case .notConfigured: return "請先填寫 WebDAV 網址、帳號與密碼"
-            case .insecureURL: return "WebDAV 網址必須以 https:// 開頭"
-            case .http(let code): return "WebDAV 伺服器回應錯誤（HTTP \(code)）"
+            case .notConfigured: return String(localized: "請先填寫 WebDAV 網址、帳號與密碼")
+            case .insecureURL: return String(localized: "WebDAV 網址必須以 https:// 開頭")
+            case .http(let code): return String(localized: "WebDAV 伺服器回應錯誤（HTTP \(code)）")
             }
         }
     }

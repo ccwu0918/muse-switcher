@@ -46,11 +46,11 @@ struct DetailView: View {
         ToolbarItemGroup(placement: .topBarLeading) {
             Button { pool.goBackActive() } label: { Image(systemName: "chevron.backward") }
                 .disabled(!pool.canGoBack)
-                .accessibilityLabel("上一頁")
+                .accessibilityLabel(String(localized: "上一頁"))
             Button { pool.reloadActive() } label: { Image(systemName: "arrow.clockwise") }
-                .accessibilityLabel("重新整理")
+                .accessibilityLabel(String(localized: "重新整理"))
             Button { pool.goHomeActive() } label: { Image(systemName: "house") }
-                .accessibilityLabel("Muse 首頁")
+                .accessibilityLabel(String(localized: "Muse 首頁"))
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
             Menu {
@@ -63,15 +63,15 @@ struct DetailView: View {
             } label: {
                 Image(systemName: "text.bubble")
             }
-            .accessibilityLabel("快捷指令")
+            .accessibilityLabel(String(localized: "快捷指令"))
 
             Button { showContinue = true } label: { Image(systemName: "arrow.triangle.branch") }
                 .disabled(store.accounts.count < 2)
-                .accessibilityLabel("跨帳號接續對話")
+                .accessibilityLabel(String(localized: "跨帳號接續對話"))
 
             Button { store.switchToBestQuota() } label: { Image(systemName: "bolt.fill") }
                 .disabled(store.accounts.count < 2)
-                .accessibilityLabel("切換到額度最多的帳號")
+                .accessibilityLabel(String(localized: "切換到額度最多的帳號"))
         }
     }
 }

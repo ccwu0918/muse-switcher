@@ -1,4 +1,14 @@
 import SwiftUI
+import UserNotifications
+
+/// Shows this app's notifications as banners while it is open, so a finished batch is noticed.
+final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = NotificationPresenter()
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list, .sound])
+    }
+}
 
 @main
 struct MuseSwitcherApp: App {
@@ -7,6 +17,7 @@ struct MuseSwitcherApp: App {
 
     init() {
         PatrolService.registerBackgroundTask()
+        UNUserNotificationCenter.current().delegate = NotificationPresenter.shared
     }
 
     var body: some Scene {
@@ -16,7 +27,6 @@ struct MuseSwitcherApp: App {
                 .environmentObject(store.pool)
                 .environmentObject(store.batch)
                 .environmentObject(store.patrol)
-                .environment(\.locale, Locale(identifier: "zh-Hant-TW"))
         }
         .onChange(of: scenePhase) { _, phase in
             store.appIsActive = (phase == .active)

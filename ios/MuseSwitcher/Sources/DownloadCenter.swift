@@ -99,7 +99,7 @@ final class DownloadCenter: NSObject, ObservableObject {
     @discardableResult
     func save(_ data: Data, suggestedName: String, mime: String) -> URL? {
         guard data.count <= Self.maxBytes else {
-            store?.show("檔案超過 50 MB，無法在 iPhone 上儲存")
+            store?.show(String(localized: "檔案超過 50 MB，無法在 iPhone 上儲存"))
             return nil
         }
         let name = Self.safeFileName(suggestedName, fallbackExtension: Self.fileExtension(forMime: mime))
@@ -109,13 +109,13 @@ final class DownloadCenter: NSObject, ObservableObject {
             finished(url)
             return url
         } catch {
-            store?.show("儲存檔案失敗：\(error.localizedDescription)")
+            store?.show(String(localized: "儲存檔案失敗：\(error.localizedDescription)"))
             return nil
         }
     }
 
     private func finished(_ url: URL) {
-        store?.show("已下載「\(url.lastPathComponent)」")
+        store?.show(String(localized: "已下載「\(url.lastPathComponent)」"))
         shareFile = SharedFile(url: url)
     }
 
@@ -123,7 +123,7 @@ final class DownloadCenter: NSObject, ObservableObject {
     func handleBridgeRequest(webView: WKWebView, url raw: String, fileName: String, mimeType: String) {
         if raw.hasPrefix("data:") {
             guard let (data, mime) = Self.decodeDataURL(raw) else {
-                store?.show("無法解析下載內容")
+                store?.show(String(localized: "無法解析下載內容"))
                 return
             }
             save(data, suggestedName: fileName, mime: mimeType.isEmpty ? mime : mimeType)
@@ -158,7 +158,7 @@ final class DownloadCenter: NSObject, ObservableObject {
                                                                contentWorld: .page)
             guard let dict = result as? [String: Any] else { throw URLError(.cannotDecodeContentData) }
             if dict["error"] as? String == "too_large" {
-                store?.show("檔案超過 50 MB，無法在 iPhone 上儲存")
+                store?.show(String(localized: "檔案超過 50 MB，無法在 iPhone 上儲存"))
                 return
             }
             guard let dataURL = dict["data"] as? String, let (data, mime) = Self.decodeDataURL(dataURL) else {
@@ -167,7 +167,7 @@ final class DownloadCenter: NSObject, ObservableObject {
             let type = (dict["type"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? mime
             save(data, suggestedName: fileName, mime: mimeType.isEmpty ? type : mimeType)
         } catch {
-            store?.show("下載失敗：\(error.localizedDescription)")
+            store?.show(String(localized: "下載失敗：\(error.localizedDescription)"))
         }
     }
 }
@@ -176,7 +176,7 @@ extension DownloadCenter: WKDownloadDelegate {
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
                   suggestedFilename: String) async -> URL? {
         if response.expectedContentLength > Int64(Self.maxBytes) {
-            store?.show("檔案超過 50 MB，無法在 iPhone 上儲存")
+            store?.show(String(localized: "檔案超過 50 MB，無法在 iPhone 上儲存"))
             return nil
         }
         let key = ObjectIdentifier(download)
@@ -197,7 +197,7 @@ extension DownloadCenter: WKDownloadDelegate {
         let key = ObjectIdentifier(download)
         if let url = destinations.removeValue(forKey: key) { try? FileManager.default.removeItem(at: url) }
         pendingNames[key] = nil
-        store?.show("下載失敗：\(error.localizedDescription)")
+        store?.show(String(localized: "下載失敗：\(error.localizedDescription)"))
     }
 }
 

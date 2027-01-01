@@ -86,8 +86,11 @@ final class ZhTW {
 }
 
 extension String {
-    var zhTW: String { ZhTW.shared.convert(self) }
+    /// Taiwan Traditional when the app shows Traditional Chinese; unchanged otherwise.
+    var zhTW: String { AppLanguage.convertsToTraditional ? ZhTW.shared.convert(self) : self }
     /// For text sent to Muse (quick prompts): also asks for Traditional instead of Simplified
     /// Chinese replies, like upstream translateZhPromptToTw / ZhTw.convertPrompt.
-    var zhTWPrompt: String { zhTW.replacingOccurrences(of: "簡體中文", with: "繁體中文") }
+    var zhTWPrompt: String {
+        AppLanguage.convertsToTraditional ? zhTW.replacingOccurrences(of: "簡體中文", with: "繁體中文") : self
+    }
 }

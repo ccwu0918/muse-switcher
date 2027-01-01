@@ -7,7 +7,7 @@ struct BatchView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var input = ""
-    @State private var splitMode = 0
+    @AppStorage("batchSplitMode") private var splitMode = AccountRouting.SplitMode.whole.rawValue
     @State private var repeatCount = 3
     @State private var showing: BatchJob?
     @State private var confirmClear = false
@@ -34,23 +34,37 @@ struct BatchView: View {
                                     .allowsHitTesting(false)
                             }
                         }
-                    Picker("切分方式", selection: $splitMode) {
-                        Text("每行一筆").tag(0)
-                        Text("空行分段").tag(1)
-                        Text("重複執行").tag(2)
+                    Picker("加入方式", selection: $splitMode) {
+                        Text("整段一筆").tag(AccountRouting.SplitMode.whole.rawValue)
+                        Text("每個帳號各做一次").tag(AccountRouting.SplitMode.eachAccount.rawValue)
+                        Text("每行一筆").tag(AccountRouting.SplitMode.perLine.rawValue)
+                        Text("空行分段").tag(AccountRouting.SplitMode.paragraphs.rawValue)
+                        Text("重複執行").tag(AccountRouting.SplitMode.repeated.rawValue)
                     }
-                    .pickerStyle(.segmented)
-                    if splitMode == 2 {
+                    .pickerStyle(.menu)
+                    if splitMode == AccountRouting.SplitMode.repeated.rawValue {
                         Stepper("重複 \(repeatCount) 次", value: $repeatCount, in: 1...50)
                     }
+                    Text(splitHint).font(.footnote).foregroundStyle(.secondary)
                     let preview = AccountRouting.splitPrompts(input, mode: splitMode, repeatCount: repeatCount)
-                    Button {
-                        batch.enqueue(preview)
-                        input = ""
-                    } label: {
-                        Label("加入佇列（\(preview.count) 筆）", systemImage: "plus.circle")
+                    if splitMode == AccountRouting.SplitMode.eachAccount.rawValue {
+                        let targets = eachAccountTargets
+                        Button {
+                            if let prompt = preview.first { batch.enqueueEachAccount(prompt, accounts: targets) }
+                            input = ""
+                        } label: {
+                            Label("加入佇列（\(targets.count) 個帳號各 1 筆）", systemImage: "person.2.circle")
+                        }
+                        .disabled(preview.isEmpty || targets.isEmpty)
+                    } else {
+                        Button {
+                            batch.enqueue(preview)
+                            input = ""
+                        } label: {
+                            Label("加入佇列（\(preview.count) 筆）", systemImage: "plus.circle")
+                        }
+                        .disabled(preview.isEmpty)
                     }
-                    .disabled(preview.isEmpty)
                 }
 
                 Section {
@@ -67,7 +81,7 @@ struct BatchView: View {
                 } header: {
                     Text("使用的帳號")
                 } footer: {
-                    Text(cfg.accountIds.isEmpty ? "未勾選時使用所有已登入的帳號。" : "只使用勾選的 \(cfg.accountIds.count) 個帳號。")
+                    Text(cfg.accountIds.isEmpty ? String(localized: "未勾選時使用所有已登入的帳號。") : String(localized: "只使用勾選的 \(cfg.accountIds.count) 個帳號。"))
                 }
 
                 Section("分派規則") {
@@ -119,7 +133,7 @@ struct BatchView: View {
                 }
 
                 Section {
-                    ShareLink(item: batch.exportMarkdown(), preview: SharePreview("Muse 批次產線結果")) {
+                    ShareLink(item: batch.exportMarkdown(), preview: SharePreview(String(localized: "Muse 批次產線結果"))) {
                         Label("匯出結果（Markdown）", systemImage: "square.and.arrow.up")
                     }
                     .disabled(!jobs.contains { $0.status == .done || $0.status == .failed })
@@ -139,6 +153,7 @@ struct BatchView: View {
             }
             .sheet(item: $showing) { job in
                 JobDetailView(job: jobs.first { $0.id == job.id } ?? job)
+                    .environmentObject(batch)
             }
             .confirmationDialog("清空佇列中的所有工作與結果？", isPresented: $confirmClear, titleVisibility: .visible) {
                 Button("清空", role: .destructive) { batch.removeAll() }
@@ -146,10 +161,30 @@ struct BatchView: View {
         }
     }
 
+    /// Accounts that get a job in "each account once" mode: the ticked ones, or every signed-in one.
+    private var eachAccountTargets: [AccountRecord] {
+        store.sortedAccounts.filter { acc in
+            acc.authState != "logged_out" && (cfg.accountIds.isEmpty || cfg.accountIds.contains(acc.id))
+        }
+    }
+
+    private var splitHint: String {
+        switch AccountRouting.SplitMode(rawValue: splitMode) ?? .whole {
+        case .whole: return String(localized: "整段文字當成 1 筆工作，空行會保留，適合從其他 AI 複製來的長提示詞。")
+        case .eachAccount: return String(localized: "同一段提示詞讓下方勾選的每個帳號各做一次（未勾選時為所有已登入帳號）；同時執行的數量依「同時執行」設定。某個帳號失敗不影響其他帳號。")
+        case .perLine: return String(localized: "每一行是 1 筆工作，空行會略過。")
+        case .paragraphs: return String(localized: "以空行分段，每段是 1 筆工作。")
+        case .repeated: return String(localized: "同一段提示詞重複排入多筆，由額度最多的帳號輪流執行。")
+        }
+    }
+
     private func quotaText(_ acc: AccountRecord) -> String {
-        if acc.authState == "logged_out" { return "未登入" }
-        if let r = acc.remainingPercent { return "剩餘 \(r)%" }
-        return "額度未知"
+        if acc.authState == "logged_out" { return String(localized: "未登入") }
+        if let r = acc.remainingPercent {
+            if r < 5, let e = acc.quota?.extraRemainingPercent, e > 0 { return String(localized: "剩餘 \(r)%・備用 \(e)%") }
+            return String(localized: "剩餘 \(r)%")
+        }
+        return String(localized: "額度未知")
     }
 
     private func selectionBinding(_ id: String) -> Binding<Bool> {
@@ -179,7 +214,7 @@ private struct JobRow: View {
                 Text("\(index). \(job.prompt)").lineLimit(2)
                 HStack(spacing: 6) {
                     Text(job.statusText).foregroundStyle(color)
-                    if let alias = job.accountAlias { Text("・\(alias)") }
+                    if let alias = job.accountAlias ?? job.pinnedAlias { Text("・\(alias)") }
                 }
                 .font(.caption)
                 if let err = job.error, job.status != .done {
@@ -213,15 +248,42 @@ private struct JobRow: View {
 
 private struct JobDetailView: View {
     let job: BatchJob
+    @EnvironmentObject var batch: BatchRunner
     @Environment(\.dismiss) private var dismiss
+    @State private var draft = ""
+    @FocusState private var editing: Bool
+
+    private var editable: Bool { job.status != .running && job.status != .waitingApproval }
+    private var changed: Bool {
+        let t = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !t.isEmpty && t != job.prompt
+    }
 
     var body: some View {
         NavigationStack {
             List {
-                Section("提示詞") { Text(job.prompt).textSelection(.enabled) }
+                Section {
+                    if editable {
+                        TextEditor(text: $draft)
+                            .frame(minHeight: 160)
+                            .focused($editing)
+                    } else {
+                        Text(job.prompt).textSelection(.enabled)
+                    }
+                } header: {
+                    Text("提示詞")
+                } footer: {
+                    if editable {
+                        Text(job.status == .pending
+                             ? String(localized: "可直接修改，按「儲存」後生效。")
+                             : String(localized: "修改後按「儲存並重新排入」，這筆工作會回到佇列重新執行。"))
+                    } else {
+                        Text("執行中的工作不能修改。")
+                    }
+                }
                 Section("狀態") {
                     LabeledContent("狀態", value: job.statusText)
-                    LabeledContent("帳號", value: job.accountAlias ?? "—")
+                    LabeledContent("帳號", value: job.accountAlias ?? job.pinnedAlias ?? "—")
                     if let err = job.error { Text(err).foregroundStyle(.secondary) }
                 }
                 if !job.output.isEmpty {
@@ -233,7 +295,19 @@ private struct JobDetailView: View {
             }
             .navigationTitle("工作內容")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("關閉") { dismiss() } }
+                if editable {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(job.status == .pending ? String(localized: "儲存") : String(localized: "儲存並重新排入")) {
+                            batch.updatePrompt(job.id, to: draft)
+                            dismiss()
+                        }
+                        .disabled(!changed)
+                    }
+                }
+            }
+            .onAppear { draft = job.prompt }
         }
     }
 }

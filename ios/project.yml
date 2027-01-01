@@ -8,8 +8,10 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "1.9.14"
-    CURRENT_PROJECT_VERSION: "8"
+    CURRENT_PROJECT_VERSION: "9"
     DEVELOPMENT_LANGUAGE: zh-Hant
+    # Lets CI compare the keys the compiler extracts with the string tables.
+    SWIFT_EMIT_LOC_STRINGS: YES
 targets:
   MuseSwitcher:
     type: application
@@ -45,5 +47,5 @@ targets:
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "讓 Muse 網頁使用語音輸入時可以存取麥克風。"
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "讓 Muse 網頁上傳圖片時可以選擇照片。"
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
-        INFOPLIST_KEY_CFBundleDevelopmentRegion: zh-Hant
+        INFOPLIST_KEY_CFBundleDevelopmentRegion: en
         CODE_SIGN_STYLE: Automatic

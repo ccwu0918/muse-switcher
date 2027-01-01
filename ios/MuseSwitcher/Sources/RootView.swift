@@ -78,7 +78,7 @@ struct PopupSheet: View {
         NavigationStack {
             WebViewContainer(webView: webView)
                 .ignoresSafeArea(edges: .bottom)
-                .navigationTitle(webView.url?.host ?? "登入")
+                .navigationTitle(webView.url?.host ?? String(localized: "登入"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {

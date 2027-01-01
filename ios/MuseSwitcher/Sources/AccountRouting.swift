@@ -11,6 +11,20 @@ enum AccountRouting {
         return nil
     }
 
+    /// Remaining quota for dispatch decisions: the weekly quota, or the backup
+    /// (top-up) quota when that is larger, since Muse keeps replying from the backup
+    /// once the weekly quota is used up.
+    static func usableQuotaPercent(_ account: AccountRecord) -> Int? {
+        let base = remainingQuotaPercent(account)
+        let extra = account.quota?.extraRemainingPercent.map { min(max($0, 0), 100) }
+        switch (base, extra) {
+        case let (b?, e?): return max(b, e)
+        case let (b?, nil): return b
+        case let (nil, e?): return e > 0 ? e : nil
+        default: return nil
+        }
+    }
+
     /// Healthiest account with the most remaining quota; skips logged-out accounts
     /// and, optionally, the current one.
     static func pickBestQuotaAccount(_ accounts: [AccountRecord], excluding excludeId: String? = nil) -> AccountRecord? {
@@ -31,12 +45,12 @@ enum AccountRouting {
         let clipped = cleaned.count > maxTranscriptChars ? "…\n" + String(cleaned.suffix(maxTranscriptChars)) : cleaned
         let alias = sourceAlias.trimmingCharacters(in: .whitespaces).isEmpty ? "Muse" : sourceAlias
         var lines: [String] = []
-        lines.append("【跨帳號接續對話 · 來自「\(alias)」】")
-        lines.append("以下是上一個帳號最近的對話內容，請直接接續進度繼續處理：")
+        lines.append(String(localized: "【跨帳號接續對話 · 來自「\(alias)」】"))
+        lines.append(String(localized: "以下是上一個帳號最近的對話內容，請直接接續進度繼續處理："))
         lines.append("")
-        lines.append(clipped.isEmpty ? "（沒有擷取到最近的對話內容，請繼續我剛才的任務）" : clipped)
+        lines.append(clipped.isEmpty ? String(localized: "（沒有擷取到最近的對話內容，請繼續我剛才的任務）") : clipped)
         lines.append("")
-        lines.append("請確認你已理解上述內容，並直接進行下一步。")
+        lines.append(String(localized: "請確認你已理解上述內容，並直接進行下一步。"))
         return lines.joined(separator: "\n")
     }
 
@@ -47,13 +61,16 @@ enum AccountRouting {
     /// Unknown quota counts as 50%. Highest remaining quota wins.
     static func pickBatchAccount(_ accounts: [AccountRecord], selected: [String], busy: Set<String>,
                                  tried: Set<String>, minRemaining: Int,
-                                 availableAtMs: [String: Int64], now: Int64) -> AccountRecord? {
+                                 availableAtMs: [String: Int64], now: Int64,
+                                 pinned: String? = nil) -> AccountRecord? {
         let candidates = accounts.filter { a in
-            if !selected.isEmpty && !selected.contains(a.id) { return false }
+            if let pinned {
+                if a.id != pinned { return false }
+            } else if !selected.isEmpty && !selected.contains(a.id) { return false }
             if a.authState == "logged_out" { return false }
             if busy.contains(a.id) || tried.contains(a.id) { return false }
             if let t = availableAtMs[a.id], t > now { return false }
-            if let r = remainingQuotaPercent(a), r < max(1, minRemaining) { return false }
+            if let r = usableQuotaPercent(a), r < max(1, minRemaining) { return false }
             return true
         }
         return candidates.max { a, b in
@@ -63,12 +80,21 @@ enum AccountRouting {
         }
     }
 
-    /// Splits pasted text into prompts: one per line, one per blank-line paragraph,
-    /// or the whole text repeated. At most 200.
+    /// How pasted text becomes jobs. Raw values are stored, so keep them stable.
+    enum SplitMode: Int, CaseIterable {
+        case perLine = 0, paragraphs = 1, repeated = 2, whole = 3, eachAccount = 4
+    }
+
+    /// Splits pasted text into prompts: the whole text as one job (the default, so a
+    /// prompt copied from another AI with blank lines stays together), one per line,
+    /// one per blank-line paragraph, or the whole text repeated. At most 200.
+    /// For `eachAccount` it returns the whole text once; the caller makes one job per account.
     static func splitPrompts(_ text: String, mode: Int, repeatCount: Int) -> [String] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         switch mode {
+        case SplitMode.whole.rawValue, SplitMode.eachAccount.rawValue:
+            return [trimmed]
         case 2:
             return Array(repeating: trimmed, count: min(200, max(1, repeatCount)))
         case 1:

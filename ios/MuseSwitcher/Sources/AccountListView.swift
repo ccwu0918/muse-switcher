@@ -46,21 +46,21 @@ struct AccountListView: View {
                     }
                     .swipeActions(edge: .leading) {
                         Button { store.togglePin(acc.id) } label: {
-                            Label(acc.pinned ? "取消置頂" : "置頂", systemImage: acc.pinned ? "pin.slash" : "pin")
+                            Label(acc.pinned ? String(localized: "取消置頂") : String(localized: "置頂"), systemImage: acc.pinned ? "pin.slash" : "pin")
                         }.tint(.orange)
                     }
             }
             // Long-press a row and drag to reorder (off while filtering: the list is partial).
             .onMove(perform: search.trimmingCharacters(in: .whitespaces).isEmpty ? { store.moveAccounts(from: $0, to: $1) } : nil)
         }
-        .searchable(text: $search, prompt: "篩選帳號／電子郵件／標籤")
+        .searchable(text: $search, prompt: String(localized: "篩選帳號／電子郵件／標籤"))
         .navigationTitle("Muse 帳號")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                    .accessibilityLabel("設定")
+                    .accessibilityLabel(String(localized: "設定"))
                 Button { showAdd = true } label: { Image(systemName: "plus") }
-                    .accessibilityLabel("新增帳號")
+                    .accessibilityLabel(String(localized: "新增帳號"))
             }
             ToolbarItemGroup(placement: .bottomBar) {
                 Button { store.switchToBestQuota() } label: {
@@ -120,7 +120,7 @@ struct AccountListView: View {
     private func menu(for acc: AccountRecord) -> some View {
         Button { editing = acc } label: { Label("編輯", systemImage: "pencil") }
         Button { store.togglePin(acc.id) } label: {
-            Label(acc.pinned ? "取消置頂" : "置頂", systemImage: acc.pinned ? "pin.slash" : "pin")
+            Label(acc.pinned ? String(localized: "取消置頂") : String(localized: "置頂"), systemImage: acc.pinned ? "pin.slash" : "pin")
         }
         Button { confirmSignOut = acc } label: { Label("清除登入資料", systemImage: "rectangle.portrait.and.arrow.right") }
         Button(role: .destructive) { confirmDelete = acc } label: { Label("刪除帳號", systemImage: "trash") }

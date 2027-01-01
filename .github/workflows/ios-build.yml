@@ -56,6 +56,32 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee ../build.log
 
+      - name: Check localization keys
+        if: steps.build.outcome == 'success'
+        run: |
+          python3 -I - <<'PY' | tee loc-check.txt
+          import glob, json, re
+          keys = set()
+          for f in glob.glob('ios/build/Build/Intermediates.noindex/**/*.stringsdata', recursive=True):
+              try:
+                  d = json.load(open(f, encoding='utf-8'))
+              except Exception:
+                  continue
+              for table, entries in d.get('tables', {}).items():
+                  if table == 'Localizable':
+                      keys.update(e['key'] for e in entries)
+          def esc(m):
+              return {'n': '\n', 't': '\t', '"': '"', '\\': '\\'}.get(m.group(1), m.group(0))
+          for lang in ('zh-Hant', 'zh-Hans', 'en'):
+              t = open(f'ios/MuseSwitcher/Resources/{lang}.lproj/Localizable.strings', encoding='utf-8').read()
+              have = {re.sub(r'\\(.)', esc, m.group(1)) for m in re.finditer(r'^"((?:[^"\\]|\\.)*)" = ', t, re.M)}
+              cjk = sorted(k for k in keys if re.search(r'[\u3000-\u9fff\uff00-\uffef]', k))
+              missing = [k for k in cjk if k not in have]
+              print(f'{lang}: extracted {len(cjk)} CJK keys, missing {len(missing)}')
+              for k in missing:
+                  print('  MISSING', json.dumps(k, ensure_ascii=False))
+          PY
+
       - name: Package IPA
         if: steps.build.outcome == 'success'
         run: |
@@ -94,6 +120,7 @@ jobs:
             grep -E "error:|warning: .*(will be an error|deprecated)|BUILD (SUCCEEDED|FAILED)" build.log | head -300 > "$OUT/errors.txt" || true
             tail -n 400 build.log > "$OUT/build-tail.log"
           fi
+          cp loc-check.txt "$OUT/" 2>/dev/null || true
           if [ -f MuseSwitcher-zh-TW-unsigned.ipa ]; then
             cp MuseSwitcher-zh-TW-unsigned.ipa ipa.sha256 "$OUT/"
           fi

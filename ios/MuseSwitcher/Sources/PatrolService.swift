@@ -29,10 +29,10 @@ final class PatrolService: ObservableObject {
         var refreshed = 0
 
         var summary: String {
-            var parts = ["已巡檢 \(checked) 個帳號，更新額度 \(refreshed) 個"]
-            if !signedOut.isEmpty { parts.append("需要重新登入：\(signedOut.joined(separator: "、"))") }
-            if !lowQuota.isEmpty { parts.append("額度偏低：\(lowQuota.joined(separator: "、"))") }
-            return parts.joined(separator: "；")
+            var parts = [String(localized: "已巡檢 \(checked) 個帳號，更新額度 \(refreshed) 個")]
+            if !signedOut.isEmpty { parts.append(String(localized: "需要重新登入：\(signedOut.joined(separator: String(localized: "、")))")) }
+            if !lowQuota.isEmpty { parts.append(String(localized: "額度偏低：\(lowQuota.joined(separator: String(localized: "、")))")) }
+            return parts.joined(separator: String(localized: "；"))
         }
 
         var hasIssues: Bool { !signedOut.isEmpty || !lowQuota.isEmpty }
@@ -140,7 +140,7 @@ final class PatrolService: ObservableObject {
 
         for (n, acc) in targets.enumerated() {
             if Task.isCancelled { break }
-            progressText = "巡檢中 \(n + 1)/\(targets.count)：\(acc.alias)"
+            progressText = String(localized: "巡檢中 \(n + 1)/\(targets.count)：\(acc.alias)")
             let before = store.account(acc.id)?.quota?.updatedAtMs ?? 0
             let existed = store.pool.hasView(acc.id)
             store.pool.retain(acc.id)
@@ -169,7 +169,7 @@ final class PatrolService: ObservableObject {
             guard let now = store.account(acc.id) else { continue }
             if (now.quota?.updatedAtMs ?? 0) > before { result.refreshed += 1 }
             if now.authState == "logged_out" { result.signedOut.append(now.alias) }
-            if let r = now.remainingPercent, r < floor { result.lowQuota.append("\(now.alias)（\(r)%）") }
+            if let r = now.remainingPercent, r < floor { result.lowQuota.append(String(localized: "\(now.alias)（\(r)%）")) }
         }
 
         store.mutate { $0.lastPatrolAtMs = nowMs() }
@@ -177,7 +177,7 @@ final class PatrolService: ObservableObject {
         if reason == .manual {
             store.show(result.summary)
         } else if result.hasIssues {
-            store.notify(title: "背景巡檢結果", body: result.summary)
+            store.notify(title: String(localized: "背景巡檢結果"), body: result.summary)
         }
         return result
     }

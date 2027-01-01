@@ -1,0 +1,4 @@
+"CFBundleDisplayName" = "Muse Switcher";
+"NSCameraUsageDescription" = "Lets the Muse website use the camera when you upload photos.";
+"NSMicrophoneUsageDescription" = "Lets the Muse website use the microphone for voice input.";
+"NSPhotoLibraryUsageDescription" = "Lets the Muse website pick photos when you upload images.";

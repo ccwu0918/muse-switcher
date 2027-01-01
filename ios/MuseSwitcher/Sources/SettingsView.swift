@@ -26,6 +26,8 @@ struct SettingsView: View {
     @State private var showApproveLog = false
     @State private var editingPrompt: QuickPrompt?
     @State private var addingPrompt = false
+    @State private var language = AppLanguage.current
+    @State private var askRestart = false
 
     // Backup
     @State private var passphrase = ""
@@ -79,6 +81,7 @@ struct SettingsView: View {
 
     private var form: some View {
         Form {
+            languageSection
             quickPromptSection
             autoApproveSection
             patrolSection
@@ -114,7 +117,7 @@ struct SettingsView: View {
             }
             .fileExporter(isPresented: $showExporter, document: exportDoc, contentType: .data,
                           defaultFilename: "muse-switcher-ios-\(Self.stamp()).musebackup") { saved in
-                if case .success = saved { store.show("已匯出加密備份") }
+                if case .success = saved { store.show(String(localized: "已匯出加密備份")) }
                 exportDoc = nil
             }
             .alert("輸入備份密碼", isPresented: $askImportPass) {
@@ -134,13 +137,13 @@ struct SettingsView: View {
             .alert(davAlertTitle, isPresented: davAlertShown) {
                 SecureField("備份密碼", text: $passphrase)
                 Button("取消", role: .cancel) { davAction = nil }
-                Button(davAction == .upload ? "上傳" : "下載") { runDav() }
+                Button(davAction == .upload ? String(localized: "上傳") : String(localized: "下載")) { runDav() }
             } message: {
-                Text(davAction == .upload ? "會用這個密碼加密後再上傳。" : "請輸入這份備份的密碼。")
+                Text(davAction == .upload ? String(localized: "會用這個密碼加密後再上傳。") : String(localized: "請輸入這份備份的密碼。"))
             }
     }
 
-    private var davAlertTitle: String { davAction == .upload ? "上傳到 WebDAV" : "從 WebDAV 下載並匯入" }
+    private var davAlertTitle: String { davAction == .upload ? String(localized: "上傳到 WebDAV") : String(localized: "從 WebDAV 下載並匯入") }
 
     private var davAlertShown: Binding<Bool> {
         Binding(get: { davAction != nil }, set: { if !$0 { davAction = nil } })
@@ -155,11 +158,34 @@ struct SettingsView: View {
             passphrase = ""
             askImportPass = true
         } else {
-            outcome = ResultMessage(title: "無法讀取檔案", message: "請確認檔案已下載到這台裝置（iCloud 雲端檔案要先下載），再試一次。")
+            outcome = ResultMessage(title: String(localized: "無法讀取檔案"), message: String(localized: "請確認檔案已下載到這台裝置（iCloud 雲端檔案要先下載），再試一次。"))
         }
     }
 
     // MARK: Sections
+
+    private var languageSection: some View {
+        Section {
+            Picker(selection: $language) {
+                ForEach(AppLanguage.allCases) { lang in
+                    Text(lang.displayName).tag(lang)
+                }
+            } label: {
+                Label("語言 / Language", systemImage: "globe")
+            }
+            .onChange(of: language) { _, lang in
+                if AppLanguage.choose(lang) { askRestart = true }
+            }
+        } footer: {
+            Text("「跟隨系統」會依 iPhone 的語言自動顯示繁體中文、简体中文或 English。也可以在 iPhone「設定」> Muse Switcher > 語言 中切換。")
+        }
+        .alert("重新開啟 App 後套用新語言", isPresented: $askRestart) {
+            Button("稍後") {}
+            Button("立即關閉 App") { exit(0) }
+        } message: {
+            Text("關閉後從主畫面重新開啟 Muse Switcher 即可。")
+        }
+    }
 
     private var autoApproveSection: some View {
         Section {
@@ -180,7 +206,7 @@ struct SettingsView: View {
                 .tint(.red)
             }
             Button { showApproveLog = true } label: {
-                LabeledContent("自動核准紀錄", value: "\(store.state.autoApproveLog.count) 筆")
+                LabeledContent("自動核准紀錄", value: String(localized: "\(store.state.autoApproveLog.count) 筆"))
             }
         } header: {
             Text("自動核准")
@@ -221,7 +247,7 @@ struct SettingsView: View {
                 Task { await patrol.runOnce(reason: .manual) }
             } label: {
                 HStack {
-                    Text(patrol.isPatrolling ? patrol.progressText : "立即巡檢所有帳號")
+                    Text(patrol.isPatrolling ? patrol.progressText : String(localized: "立即巡檢所有帳號"))
                     if patrol.isPatrolling { Spacer(); ProgressView() }
                 }
             }
@@ -260,9 +286,11 @@ struct SettingsView: View {
             .onMove { from, to in store.updateSettings { $0.quickPrompts.move(fromOffsets: from, toOffset: to) } }
             Button { addingPrompt = true } label: { Label("新增快捷指令", systemImage: "plus") }
             Button("恢復預設快捷指令") { store.updateSettings { $0.quickPrompts = QuickPrompt.defaults } }
-            Button("將快捷指令轉為臺灣繁體中文") {
-                store.updateSettings { $0.quickPrompts = $0.quickPrompts.map(AppStore.taiwanized) }
-                store.show("已轉換快捷指令")
+            if AppLanguage.convertsToTraditional {
+                Button("將快捷指令轉為臺灣繁體中文") {
+                    store.updateSettings { $0.quickPrompts = $0.quickPrompts.map(AppStore.taiwanized) }
+                    store.show(String(localized: "已轉換快捷指令"))
+                }
             }
         } header: {
             Text("快捷指令")
@@ -334,7 +362,7 @@ struct SettingsView: View {
             Text("這是 Muse Switcher 的非官方 iOS 移植版（台灣繁體中文），以 lucaisgrowing/muse-switcher（MIT 授權）的 Android 版為基礎。與 Meta 無關。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-            Text("使用多個帳號切換與接續對話，可能違反 Meta 的服務條款，請自行評估風險。本版不提供自動核准工具權限。")
+            Text("使用多個帳號切換與接續對話，可能違反 Meta 的服務條款，請自行評估風險。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             Link("原始碼（GitHub）", destination: URL(string: "https://github.com/ccwu0918/muse-switcher/tree/ios")!)
@@ -361,10 +389,10 @@ struct SettingsView: View {
             defer { store.busy = false }
             do {
                 let r = try await store.importBackup(data, passphrase: pass)
-                outcome = ResultMessage(title: "匯入完成",
-                                       message: "新增 \(r.added) 個、更新 \(r.updated) 個帳號，寫入並確認 \(r.cookies) 筆登入 Cookie。")
+                outcome = ResultMessage(title: String(localized: "匯入完成"),
+                                       message: String(localized: "新增 \(r.added) 個、更新 \(r.updated) 個帳號，寫入並確認 \(r.cookies) 筆登入 Cookie。"))
             } catch {
-                outcome = ResultMessage(title: "匯入失敗", message: error.localizedDescription)
+                outcome = ResultMessage(title: String(localized: "匯入失敗"), message: error.localizedDescription)
             }
         }
     }
@@ -378,7 +406,7 @@ struct SettingsView: View {
                 exportDoc = BackupDocument(data: try await store.makeBackup(passphrase: pass))
                 showExporter = true
             } catch {
-                outcome = ResultMessage(title: "匯出失敗", message: error.localizedDescription)
+                outcome = ResultMessage(title: String(localized: "匯出失敗"), message: error.localizedDescription)
             }
         }
     }
@@ -394,14 +422,14 @@ struct SettingsView: View {
                 switch action {
                 case .upload:
                     try await store.uploadToWebDav(passphrase: pass)
-                    outcome = ResultMessage(title: "上傳完成", message: "已上傳加密備份到 WebDAV。")
+                    outcome = ResultMessage(title: String(localized: "上傳完成"), message: String(localized: "已上傳加密備份到 WebDAV。"))
                 case .download:
                     let r = try await store.downloadFromWebDav(passphrase: pass)
-                    outcome = ResultMessage(title: "匯入完成",
-                                           message: "新增 \(r.added) 個、更新 \(r.updated) 個帳號，寫入並確認 \(r.cookies) 筆登入 Cookie。")
+                    outcome = ResultMessage(title: String(localized: "匯入完成"),
+                                           message: String(localized: "新增 \(r.added) 個、更新 \(r.updated) 個帳號，寫入並確認 \(r.cookies) 筆登入 Cookie。"))
                 }
             } catch {
-                outcome = ResultMessage(title: action == .upload ? "上傳失敗" : "匯入失敗", message: error.localizedDescription)
+                outcome = ResultMessage(title: action == .upload ? String(localized: "上傳失敗") : String(localized: "匯入失敗"), message: error.localizedDescription)
             }
         }
     }
@@ -426,7 +454,7 @@ struct PromptEditor: View {
                 TextField("內容", text: $prompt.content, axis: .vertical)
                     .lineLimit(4...12)
             }
-            .navigationTitle(isNew ? "新增快捷指令" : "編輯快捷指令")
+            .navigationTitle(isNew ? String(localized: "新增快捷指令") : String(localized: "編輯快捷指令"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
@@ -462,7 +490,7 @@ struct AutoApproveLogView: View {
                 }
                 ForEach(store.state.autoApproveLog) { e in
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(e.alias)：\(e.label.isEmpty ? "允許" : e.label)")
+                        Text("\(e.alias)：\(e.label.isEmpty ? String(localized: "允許") : e.label)")
                         Text(SettingsView.timeText(e.atMs)).font(.caption).foregroundStyle(.secondary)
                     }
                 }

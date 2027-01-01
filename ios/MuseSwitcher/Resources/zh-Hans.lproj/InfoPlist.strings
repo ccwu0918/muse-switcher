@@ -1,0 +1,4 @@
+"CFBundleDisplayName" = "Muse Switcher";
+"NSCameraUsageDescription" = "让 Muse 网页上传照片时可以使用相机。";
+"NSMicrophoneUsageDescription" = "让 Muse 网页使用语音输入时可以访问麦克风。";
+"NSPhotoLibraryUsageDescription" = "让 Muse 网页上传图片时可以选择照片。";

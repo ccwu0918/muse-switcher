@@ -44,12 +44,12 @@ struct AccountEditorView: View {
                     }
                 }
             }
-            .navigationTitle(account == nil ? "新增帳號" : "編輯帳號")
+            .navigationTitle(account == nil ? String(localized: "新增帳號") : String(localized: "編輯帳號"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(account == nil ? "新增" : "儲存") { save() }
+                    Button(account == nil ? String(localized: "新增") : String(localized: "儲存")) { save() }
                 }
             }
             .onAppear {
