@@ -150,6 +150,7 @@ import type {
 import type { MuseDesktopApi } from "./bridge";
 import { createNativeMuseApi, createNativeMediaJobApi } from "./bridge";
 import { createMediaPanel } from "./media-panel";
+import { createMediaPipelinePanel } from "./media-pipeline-panel";
 import {
   buildAuditCapabilitiesPrompt,
   buildBatchImportCapabilitiesPrompt,
@@ -169,7 +170,10 @@ import { translateZhPromptToTw } from "../shared/zh-tw";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 
 const api: MuseDesktopApi = createNativeMuseApi();
-const mediaPanel = createMediaPanel(createNativeMediaJobApi());
+const nativeMediaApi = createNativeMediaJobApi();
+const mediaPanel = createMediaPanel(nativeMediaApi);
+const mediaPipelinePanel = createMediaPipelinePanel(nativeMediaApi);
+let pipelineSource: "accounts" | "api" = "accounts";
 let snapshot: ManagerSnapshot | null = null;
 // Session only: never saved in a provider record, backup, or usage ledger.
 const manualModelProbes = new Map<string, { revision: number; probe: ProviderModelProbe }>();
@@ -1974,6 +1978,8 @@ function renderPipelineTaskListHtml(): string {
 }
 
 function refreshPipelineUi(): void {
+  // Legacy account queue continues on its own; avoid replacing API form focus.
+  if (pipelineSource === "api") return;
   if (modal?.kind === "pipeline") {
     const activeEl = document.activeElement as HTMLElement | null;
     const isTypingInModal =
@@ -7791,6 +7797,26 @@ function renderModal(): string {
   }
 
   if (modal.kind === "pipeline") {
+    if (pipelineSource === "api") {
+      return `
+        <div class="${modalBackdropCls}" id="modal-backdrop">
+          <div class="${modalBoxCls}" style="max-width:820px;width:93vw;position:relative">
+            <div class="modal-head">
+              <span>${ICO.pipeline} ${bi("生产线 · API 媒体", "Production Pipeline · API Media")}</span>
+              <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
+            </div>
+            <div class="modal-body" style="max-height:78vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px">
+              <div class="pipe-tabs">
+                <button class="pipe-tab" id="btn-pipe-account-mode" type="button">${bi("Muse 账号生产线", "Muse Account Pipeline")}</button>
+                <span class="pipe-tab active">${bi("API 媒体", "API Media")}</span>
+              </div>
+              <div class="hint-text">${bi("切换模式不会停止已有的账号生产线任务。", "Switching modes does not stop existing account pipeline work.")}</div>
+              <div id="native-media-pipeline-root"></div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
     const cooldowns = loadVideoCooldowns();
     const previewPrompts = parseBatchPrompts(pipelineState.rawPrompts, pipelineState.splitMode, pipelineState.repeatCount);
     const totalTasks = pipelineState.tasks.length;
@@ -7891,6 +7917,10 @@ function renderModal(): string {
             <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
           </div>
           <div class="modal-body" style="max-height:78vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px">
+            <div class="pipe-tabs">
+              <span class="pipe-tab active">${bi("Muse 账号生产线", "Muse Account Pipeline")}</span>
+              <button class="pipe-tab" id="btn-pipe-api-mode" type="button">${bi("API 媒体", "API Media")}</button>
+            </div>
             <div class="hint-text">
               ${bi("100% 走真实原生隔离容器 + 单号独立代理与时区，自动错峰轮询派发给有额度的空闲账号；撞视频限额时触发自适应阶梯熔断（1h → 6h → 24h）并自动换号接力，不影响普通对话。", "Dispatches via real OS-isolated containers + per-account proxies/timezones with staggered timing; hits adaptive stepped circuit-breaker (1h → 6h → 24h) on video limits and reroutes without affecting chat.")}
             </div>
@@ -11192,6 +11222,19 @@ function bindEvents(): void {
   }
 
   if (modal?.kind === "pipeline") {
+    document.getElementById("btn-pipe-api-mode")?.addEventListener("click", () => {
+      pipelineSource = "api"; pipelineState.lightboxKey = null; render();
+    });
+    document.getElementById("btn-pipe-account-mode")?.addEventListener("click", () => {
+      pipelineSource = "accounts"; render();
+    });
+    const apiPipelineRoot = document.getElementById("native-media-pipeline-root");
+    if (apiPipelineRoot && pipelineSource === "api" && snapshot) {
+      mediaPipelinePanel.mount(apiPipelineRoot, (snapshot.museCodeProviders || []).map(p => ({
+        id:p.id, name:p.name, baseUrl:p.baseUrl, model:p.model, authMode:p.authMode,
+        hasCredential:Boolean(p.apiKey.trim()),
+      })), bi, () => modal?.kind === "pipeline" && pipelineSource === "api");
+    }
     const promptsEl = document.getElementById("pipe-prompts-input") as HTMLTextAreaElement | null;
     const updateParsedBadge = () => {
       const badge = document.getElementById("pipe-parsed-count");

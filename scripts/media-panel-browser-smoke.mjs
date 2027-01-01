@@ -18,6 +18,7 @@ const html=`<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><tit
 <body><div class="test-shell" id="panel"></div><script type="module" src="/smoke.js"></script></body></html>`;
 const harness=String.raw`
 import {createMediaPanel} from "./panel.js";
+import {createMediaPipelinePanel} from "./pipeline.js";
 const calls=[];let jobs=[],n=0,cancel=false;
 const origin="http://127.0.0.1:8000";
 const counts=(attempts,ok,errors,unconfirmed,rateLimited,elapsedMs,receivedBytes=0)=>({attempts,validated2xx:ok,httpErrors:errors,unconfirmed,rateLimited,elapsedMs,receivedBytes});
@@ -106,17 +107,48 @@ try{
  check(document.body.innerText.includes("操作未完成"),"cancellation reported");
  check(calls.filter(x=>x[0]==="create").length===5,"one draft per explicit action");
  panel.dispose();
+ // Existing Pipeline API mode mounts this same panel. Its queue is local;
+ // every actual generation remains a separately confirmed native operation.
+ calls.length=0;jobs=[];n=0;cancel=false;
+ const nativePipeline=createMediaPipelinePanel(api);
+ const fixtureProvider={id:"fixture-provider",name:"本機模擬",baseUrl:origin+"/v1",model:"fixture-model",authMode:"none",hasCredential:false};
+ const pipelineHost=document.getElementById("panel");
+ nativePipeline.mount(pipelineHost,[fixtureProvider],z=>z);
+ const pipeIdle=()=>until(()=>byBtn("重新整理 API 任務")&&!byBtn("重新整理 API 任務").disabled,"pipeline busy");
+ const pipeClick=async text=>{const b=byBtn(text);check(b&&!b.disabled,"API pipeline button not ready: "+text);b.click();await pipeIdle();};
+ await pipeIdle();
+ check(calls.length===1&&calls[0][0]==="list","API gallery mount metadata only");
+ prompt("batch first\nbatch second");
+ await pipeClick("建立本機批次（不發送）");
+ check(calls.length===1,"batch plan performs no IPC or network");
+ await pipeClick("確認下一項生成");
+ check(calls.filter(x=>x[0]==="create").length===1&&calls.filter(x=>x[0]==="submit").length===1,"one explicit approval attempt");
+ check(last("submit").prompt==="batch first"&&byBtn("確認下一項生成").disabled,"wait for previous result");
+ await pipeClick("查詢一次");
+ check(!byBtn("確認下一項生成").disabled,"native success unlocks next item");
+ check(document.body.innerText.includes("成品數：1"),"completed native gallery entry");
+ check(!document.querySelector("img,video,a[href]")&&!document.body.innerText.includes("/v1/media/fixture.png"),"no eager remote URLs in gallery");
+ await pipeClick("系統預覽");check(last("preview")==="fixture-1","gallery preview by local job ID");
+ await pipeClick("另存新檔");check(last("save")==="fixture-1","gallery save by local job ID");
+ nativePipeline.mount(pipelineHost,[{...fixtureProvider,baseUrl:"http://127.0.0.1:9999/v1"}],z=>z);
+ check(byBtn("系統預覽").disabled&&byBtn("另存新檔").disabled&&byBtn("確認下一項生成").disabled,"changed provider disables actions");
+ nativePipeline.mount(pipelineHost,[fixtureProvider],z=>z);
+ cancel=true;await pipeClick("確認下一項生成");
+ check(calls.filter(x=>x[0]==="submit").length===2&&byBtn("確認下一項生成").disabled&&document.body.innerText.includes("批次已停止"),"cancelled native consent holds remainder");
+ await pipeClick("捨棄本機批次");
+ check(calls.filter(x=>x[0]==="submit").length===2&&document.body.innerText.includes("成品數：1"),"discard local plan preserves native gallery and no replay");
  document.body.dataset.test="PASS";
- document.body.dataset.cases="4-media-operations-usage-period-opt-in-scheduler-pause-resume-poll-cancel-save-preview-cache";
+ document.body.dataset.cases="4-media-operations-usage-period-opt-in-scheduler-pause-resume-poll-cancel-save-preview-cache-api-pipeline-gallery";
 }catch(e){document.body.dataset.test="FAIL";document.body.dataset.error=String(e);}
 await fetch("/report",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({test:document.body.dataset.test,cases:document.body.dataset.cases,error:document.body.dataset.error})});
 `;
 let server,proc;
 try{
  await build({entryPoints:["src/renderer/media-panel.ts"],outfile:join(dir,"panel.js"),bundle:true,format:"esm",platform:"browser",target:"chrome120",logLevel:"error"});
+ await build({entryPoints:["src/renderer/media-pipeline-panel.ts"],outfile:join(dir,"pipeline.js"),bundle:true,format:"esm",platform:"browser",target:"chrome120",logLevel:"error"});
  await writeFile(join(dir,"index.html"),html);await writeFile(join(dir,"smoke.js"),harness);
  const css=await readFile("src/renderer/styles.css");await writeFile(join(dir,"styles.css"),css);
- const routes=new Map([["/","index.html"],["/panel.js","panel.js"],["/smoke.js","smoke.js"],["/styles.css","styles.css"]]);
+ const routes=new Map([["/","index.html"],["/panel.js","panel.js"],["/pipeline.js","pipeline.js"],["/smoke.js","smoke.js"],["/styles.css","styles.css"]]);
  let reportResolve,reportReject;
  const report=new Promise((resolve,reject)=>{reportResolve=resolve;reportReject=reject;});
  server=createServer(async(req,res)=>{
@@ -143,9 +175,9 @@ try{
     timer=setTimeout(()=>reject(Error("Browser report timed out: "+err)),45000);
   })]);
   assert.equal(result.test,"PASS",result.error||"browser smoke did not pass");
-  assert.equal(result.cases,"4-media-operations-usage-period-opt-in-scheduler-pause-resume-poll-cancel-save-preview-cache");
+  assert.equal(result.cases,"4-media-operations-usage-period-opt-in-scheduler-pause-resume-poll-cancel-save-preview-cache-api-pipeline-gallery");
  }finally{clearTimeout(timer);}
- console.log("PASS Chromium real DOM: four operations, reference picker, pause/resume/poll, cancelled mock consent, save/preview/cache actions, usage period, opt-in scheduler and no automatic submission");
+ console.log("PASS Chromium real DOM: four operations, reference picker, pause/resume/poll, cancelled mock consent, save/preview/cache actions, usage period, opt-in scheduler, API batch and native gallery; no automatic submission");
 }finally{
  if(proc&&proc.exitCode===null&&proc.signalCode===null){const closed=new Promise(resolve=>proc.once("close",resolve));proc.kill("SIGKILL");await closed;}
  if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
