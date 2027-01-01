@@ -119,6 +119,23 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200,MP4_RESULT,{"Content-Type":"video/mp4"})
         elif self.path=="/v1/media/fixture.png":
             self.reply(200,PNG_RESULT,{"Content-Type":"image/png"})
+        elif self.path in ("/v1/media/partial.png", "/v1/media/range.png", "/v1/media/truncated.png"):
+            # Intentionally wrong wire framing, with a valid PNG body prefix.
+            if self.headers.get("Accept-Encoding") != "identity":
+                self.record("invalid-encoding")
+                self.reply(400)
+                return
+            if self.path.endswith("/truncated.png"):
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(PNG_RESULT)+100))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(PNG_RESULT)
+                self.close_connection=True
+            else:
+                self.reply(206 if self.path.endswith("/partial.png") else 200, PNG_RESULT,
+                           {"Content-Type":"image/png", "Content-Range":f"bytes 0-{len(PNG_RESULT)-1}/{len(PNG_RESULT)+100}"})
         else:
             self.reply(404)
 

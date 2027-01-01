@@ -238,12 +238,27 @@ private func rejectingAsync<T>(_ work: () async throws -> T) async -> Bool {
     try requireMedia(rejecting{try nativeMediaBridgeId([["id":hostDraft.id,"path":"/tmp/result.png"]])},"renderer path refused")
     try requireMedia(rejecting{try dispatchNativeMediaMetadata(root:root,method:"mediaJobSave",args:[hostDraft.id])},"metadata router no result RPC")
     print("PASS Swift bound result GET, safe new-file save and bounded selective preview cache")
+    // All three result GETs are issued once. A syntactically valid PNG prefix
+    // must not cause partial or truncated wire responses to enter the 2xx ledger.
+    for name in ["partial","range","truncated"] {
+      let d=draft("integrity-"+name,"image.generate");try store.create(d)
+      let sub=submitting(d,base);try store.compareAndSet(d,sub)
+      var completed=sub;completed.state="succeeded";completed.resultPath="/v1/media/"+name+".png"
+      try store.compareAndSet(sub,completed)
+      let rejected=await rejectingAsync{try await native.downloadResultFile(store:store,id:d.id)}
+      try requireMedia(rejected,"incomplete wire result rejected: "+name)
+      let unchanged=try store.load(d.id)
+      try requireMedia(unchanged==completed,"download failure does not change generation state")
+    }
     let observations=NativeMediaUsageTracker(root:usageRoot).snapshot()
     let generated=observations.rows.reduce(UInt64(0)){$0+$1.generation.attempts}
     let polled=observations.rows.reduce(UInt64(0)){$0+$1.poll.attempts}
     let downloadedCount=observations.rows.reduce(UInt64(0)){$0+$1.download.attempts}
     let limited=observations.rows.reduce(UInt64(0)){$0+$1.generation.rateLimited+$1.poll.rateLimited+$1.download.rateLimited}
-    try requireMedia(observations.available && generated==10 && polled==4 && downloadedCount==5 && limited==3,"exact observed request counts separated by operation")
+    let rejectedDownloads=observations.rows.reduce(UInt64(0)){$0+$1.download.unconfirmed}
+    let acceptedDownloads=observations.rows.reduce(UInt64(0)){$0+$1.download.validated2xx}
+    try requireMedia(observations.available && generated==10 && polled==4 && downloadedCount==8 && limited==3,"exact observed request counts separated by operation")
+    try requireMedia(rejectedDownloads==3 && acceptedDownloads==5,"partial and truncated results not counted as accepted bytes")
     try requireMedia(observations.rows.contains(where:{$0.model=="fixture"}) && observations.rows.contains(where:{$0.model==nil}),"model provenance and legacy unknown")
     let usageFile=usageRoot.appendingPathComponent("media-usage-ledger.json")
     let usageRaw=try String(contentsOf:usageFile,encoding:.utf8)

@@ -320,6 +320,8 @@ final class NativeMediaTransport: @unchecked Sendable {
     case .image:req.setValue("image/png, image/jpeg, image/webp",forHTTPHeaderField:"Accept")
     case .video:req.setValue("video/mp4",forHTTPHeaderField:"Accept")
     }
+    let isMediaResult=job.state=="succeeded"
+    if isMediaResult{req.setValue("identity",forHTTPHeaderField:"Accept-Encoding")}
     if let key{req.setValue("Bearer "+key,forHTTPHeaderField:"Authorization")}
     if let ct=request.contentType{req.setValue(ct,forHTTPHeaderField:"Content-Type")}
     if let id=request.idempotencyKey{req.setValue(id,forHTTPHeaderField:"Idempotency-Key")}
@@ -338,6 +340,10 @@ final class NativeMediaTransport: @unchecked Sendable {
     guard let response=raw as? HTTPURLResponse,response.url?.absoluteString==expected else { throw MediaNativeError("unexpected response origin or route") }
     let retry=response.value(forHTTPHeaderField:"Retry-After").flatMap { $0.utf8.count<=128 && $0.utf8.allSatisfy({ $0<128 }) ? $0 : nil }
     guard (200..<300).contains(response.statusCode) else { return NativeMediaResponse(status:response.statusCode,contentType:nil,retryAfter:retry,body:Data()) }
+    // No range or resume request was made; partial success is not a usable result.
+    if isMediaResult && (response.statusCode != 200 || response.value(forHTTPHeaderField:"Content-Range") != nil) {
+      throw MediaNativeError("incomplete media response")
+    }
     let mime=(response.value(forHTTPHeaderField:"Content-Type") ?? "").split(separator:";").first?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased() ?? ""
     let limit: Int
     switch kind {
@@ -354,6 +360,9 @@ final class NativeMediaTransport: @unchecked Sendable {
       }
     } catch let e as MediaNativeError { throw e }
     catch { throw MediaNativeError("media response interrupted") }
+    if isMediaResult && response.expectedContentLength>=0 && response.expectedContentLength != Int64(body.count) {
+      throw MediaNativeError("media response length mismatch")
+    }
     guard mediaSignature(mime,body) else { throw MediaNativeError("media signature mismatch") }
     return NativeMediaResponse(status:response.statusCode,contentType:mime,retryAfter:retry,body:body)
   }

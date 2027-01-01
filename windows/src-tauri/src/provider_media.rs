@@ -343,6 +343,7 @@ impl NativeMediaTransport {
         let expected=format!("{}{}",self.origin,req.path);
         let mut request=if req.method=="POST"{self.client.post(&expected)}else{self.client.get(&expected)};
         request=request.header("Cache-Control","no-store").header("Accept",match kind{ResponseKind::Json=>"application/json",ResponseKind::Image=>"image/png, image/jpeg, image/webp",ResponseKind::Video=>"video/mp4"});
+        if kind!=ResponseKind::Json{request=request.header(reqwest::header::ACCEPT_ENCODING,"identity");}
         if let Some(k)=&self.key{request=request.header(reqwest::header::AUTHORIZATION,k.clone());}
         if let Some(ct)=&req.content_type{request=request.header(reqwest::header::CONTENT_TYPE,ct.as_str());}
         if let Some(k)=&req.idempotency_key{request=request.header("Idempotency-Key",k.as_str());}
@@ -352,15 +353,24 @@ impl NativeMediaTransport {
         let status=response.status().as_u16();
         let retry_after=response.headers().get("retry-after").and_then(|v|v.to_str().ok()).filter(|v|v.len()<=128&&v.is_ascii()).map(str::to_owned);
         if !(200..300).contains(&status){return Ok(MediaResponse{status,content_type:None,retry_after,body:Vec::new()});}
+        // A download is a new complete file, never a range/resume operation.
+        // Reject partial-success headers before accepting bytes or counting 2xx.
+        if kind!=ResponseKind::Json&&(status!=200||response.headers().contains_key(reqwest::header::CONTENT_RANGE)){
+            return Err("incomplete media response");
+        }
         let mime=response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v|v.to_str().ok()).unwrap_or("").split(';').next().unwrap_or("").trim().to_ascii_lowercase();
         if !valid_mime(kind,&mime){return Err("unexpected response MIME");}
         let max=match kind{ResponseKind::Json=>JSON_LIMIT,ResponseKind::Image=>IMAGE_LIMIT,ResponseKind::Video=>VIDEO_LIMIT};
-        if response.content_length().is_some_and(|v|v>max as u64){return Err("media response too large");}
+        let declared_length=response.content_length();
+        if declared_length.is_some_and(|v|v>max as u64){return Err("media response too large");}
         let mut stream=response.bytes_stream();let mut body=Vec::new();
         while let Some(chunk)=stream.next().await{
             let data=chunk.map_err(|_|"media response interrupted")?;
             if body.len().saturating_add(data.len())>max{return Err("media response too large");}
             body.extend_from_slice(&data);
+        }
+        if kind!=ResponseKind::Json&&declared_length.is_some_and(|len|len!=body.len() as u64){
+            return Err("media response length mismatch");
         }
         if !valid_signature(&mime,&body){return Err("media signature mismatch");}
         Ok(MediaResponse{status,content_type:Some(mime),retry_after,body})
@@ -1300,6 +1310,33 @@ mod tests {
             let alias=dir.0.join("preview-00000000000000000000000000000000.png");
             std::os::unix::fs::symlink(&unrelated,&alias).unwrap();
             assert!(cache.clear().is_err());assert_eq!(fs::read(&unrelated).unwrap(),b"keep");
+        }
+    }
+    #[tokio::test]
+    async fn rejects_partial_and_truncated_result_before_accepting_usage(){
+        let png=png_fixture();
+        let cases=[
+            ("206 Partial Content",format!("Content-Type: image/png\r\nContent-Length: {}\r\nContent-Range: bytes 0-{}/{}\r\n",png.len(),png.len()-1,png.len()+100)),
+            ("200 OK",format!("Content-Type: image/png\r\nContent-Length: {}\r\nContent-Range: bytes 0-{}/{}\r\n",png.len(),png.len()-1,png.len()+100)),
+            ("200 OK",format!("Content-Type: image/png\r\nContent-Length: {}\r\n",png.len()+100)),
+        ];
+        for (status,headers) in cases{
+            let (base,server)=fixture(status,&headers,png.clone());
+            let dir=Temp::new();let store=MediaJobStore::new(&dir.0).unwrap();
+            let d=draft("image.generate");store.create(&d).unwrap();
+            let sub=submitting(&d,&base);store.compare_and_set(&d,&sub).unwrap();
+            let done=completed_image(&base);store.compare_and_set(&sub,&done).unwrap();
+            let usage=Arc::new(MediaUsageTracker::new(&dir.0.join("usage")));
+            let native=NativeMediaTransport::new(&d.provider_id,&base,None).unwrap().with_usage(usage.clone());
+            assert!(native.download_result_file(&store,&d.id).await.is_err());
+            let request=server.join().unwrap().to_ascii_lowercase();
+            assert!(request.starts_with("get /v1/media/fixture.png "));
+            assert!(request.contains("accept-encoding: identity"));
+            let snapshot=usage.snapshot();
+            assert_eq!(snapshot.rows.len(),1);
+            let counts=&snapshot.rows[0].download;
+            assert_eq!((counts.attempts,counts.validated_2xx,counts.unconfirmed,counts.received_bytes),(1,0,1,0));
+            assert_eq!(store.load(&d.id).unwrap(),done);
         }
     }
     #[tokio::test]
