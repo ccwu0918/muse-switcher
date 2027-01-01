@@ -1,6 +1,23 @@
 # Muse Switcher iOS 繁中版下載
 
-## 1.9.14（build 7）— 最新
+## 1.9.14（build 8）— 最新
+
+下載：[MuseSwitcher-zh-TW-1.9.14-build8-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build8-unsigned.ipa)
+
+SHA-256：`cf306f7353da2b86348bd4e3f1cf611a67754514b9315ffea907174317b04a48`
+
+更新：
+
+- **帳號排序**：在帳號清單長按帳號、上下拖曳即可排序。置頂帳號固定在最上方，置頂與未置頂各自排序；搜尋篩選時不能拖曳。排序會保存，匯出備份也會保留順序
+- 同步上游 #67：載入較早的訊息或回覆串流時，閱讀位置不會跳動
+- 包含 build 7 的修正（深色模式、右下角按鈕交換）
+
+建置：ios 分支 commit 9dd1d45，[GitHub Actions 紀錄](https://github.com/ccwu0918/muse-switcher/actions/runs/53159066343)。用同一個 Apple ID 覆蓋安裝可保留資料。
+
+---
+
+
+## 1.9.14（build 7）
 
 下載：[MuseSwitcher-zh-TW-1.9.14-build7-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build7-unsigned.ipa)
 
