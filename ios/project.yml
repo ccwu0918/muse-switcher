@@ -30,6 +30,8 @@ targets:
         # Downloaded files (Documents/Downloads) show up in the Files app.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        # Phones whose languages include none of zh-Hant / zh-Hans / en get English.
+        CFBundleDevelopmentRegion: en
     settings:
       base:
         PRODUCT_NAME: MuseSwitcher
