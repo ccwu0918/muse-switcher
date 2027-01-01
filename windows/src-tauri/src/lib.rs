@@ -10,6 +10,7 @@ mod muse_code_proxy;
 mod muse_scripts;
 mod native_i18n;
 mod proxy_relay;
+mod media_usage;
 mod provider_media;
 mod relay;
 mod relay_vault;

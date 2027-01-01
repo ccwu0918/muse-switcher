@@ -2556,6 +2556,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
   }
 
   private func dispatchLocalMedia(method:String,args:[Any]) async throws -> Any {
+    if method=="mediaJobUsage"{
+      guard args.isEmpty else{throw AppError("invalid media usage arguments")}
+      return try toJsonObj(usageTracker.mediaUsage.snapshot())
+    }
     let pollAction=["mediaJobPoll","mediaJobPollDue","mediaJobPause","mediaJobResume","mediaJobAutoStart","mediaJobAutoStop"].contains(method)
     if pollAction && mediaPollInProgress{
       if method=="mediaJobPollDue"{return NSNull()}
@@ -2580,7 +2584,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     case "mediaJobCreateDraft":
       let request=try nativeMediaBridgeDraft(args)
       let p=try localMediaProvider(request.providerId)
-      let client=try NativeMediaTransport.localProvider(id:p.id,base:p.baseUrl,auth:p.authMode,key:p.apiKey)
+      let client=try NativeMediaTransport.localProvider(id:p.id,base:p.baseUrl,auth:p.authMode,key:p.apiKey,usage:usageTracker.mediaUsage)
       return try toJsonObj(client.bridgeCreateDraft(store:jobs,args:request))
     case "mediaJobSubmit":
       guard !mediaConfirmationInProgress else{throw AppError("another media submission is active")}
@@ -2589,7 +2593,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let request=try nativeMediaBridgeSubmit(args)
       let draft=try jobs.load(request.id)
       let p=try localMediaProvider(draft.providerId)
-      let client=try NativeMediaTransport.localProvider(id:p.id,base:p.baseUrl,auth:p.authMode,key:p.apiKey)
+      let client=try NativeMediaTransport.localProvider(id:p.id,base:p.baseUrl,auth:p.authMode,key:p.apiKey,usage:usageTracker.mediaUsage)
       let (input,caps,summary)=try client.bridgePrepareSubmit(store:jobs,args:request)
       guard await confirmMediaSubmit(summary) else{throw AppError("media submission cancelled")}
       let fresh=try localMediaProvider(draft.providerId)
@@ -2603,7 +2607,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let id=try nativeMediaBridgeId(args)
       let job=try jobs.load(id)
       let p=try localMediaProvider(job.providerId)
-      let client=try NativeMediaTransport.localProvider(id:p.id,base:p.baseUrl,auth:p.authMode,key:p.apiKey)
+      let client=try NativeMediaTransport.localProvider(id:p.id,base:p.baseUrl,auth:p.authMode,key:p.apiKey,usage:usageTracker.mediaUsage)
       try client.checkAutoPoll(job)
       let summary="Allow repeated status GETs for job \(job.id) at \(job.providerOrigin ?? "") while Muse Switcher is running, including after reopening. No generation or download automatically. The local gateway may forward requests. Pause or turn off automatic polling to stop."
       guard await confirmMediaSubmit(summary,title:"Muse Switcher — Allow automatic status checks?",allow:"Allow automatic checks") else{throw AppError("automatic polling cancelled")}
@@ -2615,7 +2619,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let now=try nativeMediaNowMs()
       if let last=mediaLastAutoPollMs,now<last+15_000{return NSNull()}
       for job in try jobs.dueJobs(now:now){
-        guard let p=try? localMediaProvider(job.providerId),let client=try? NativeMediaTransport.localProvider(id:p.id,base:p.baseUrl,auth:p.authMode,key:p.apiKey), (try? client.checkAutoPoll(job)) != nil else{continue}
+        guard let p=try? localMediaProvider(job.providerId),let client=try? NativeMediaTransport.localProvider(id:p.id,base:p.baseUrl,auth:p.authMode,key:p.apiKey,usage:usageTracker.mediaUsage), (try? client.checkAutoPoll(job)) != nil else{continue}
         mediaLastAutoPollMs=now
         return try toJsonObj(await client.pollJob(store:jobs,id:job.id,automatic:true))
       }
@@ -2624,7 +2628,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let id=try nativeMediaBridgeId(args)
       let job=try jobs.load(id)
       let p=try localMediaProvider(job.providerId)
-      let client=try NativeMediaTransport.localProvider(id:p.id,base:p.baseUrl,auth:p.authMode,key:p.apiKey)
+      let client=try NativeMediaTransport.localProvider(id:p.id,base:p.baseUrl,auth:p.authMode,key:p.apiKey,usage:usageTracker.mediaUsage)
       return try toJsonObj(await client.pollJob(store:jobs,id:id))
     case "mediaJobSave","mediaJobPreview":
       guard !mediaResultInProgress else{throw AppError("another media result action is active")}
@@ -2633,7 +2637,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
       let id=try nativeMediaBridgeId(args)
       let job=try jobs.load(id)
       let p=try localMediaProvider(job.providerId)
-      let client=try NativeMediaTransport.localProvider(id:p.id,base:p.baseUrl,auth:p.authMode,key:p.apiKey)
+      let client=try NativeMediaTransport.localProvider(id:p.id,base:p.baseUrl,auth:p.authMode,key:p.apiKey,usage:usageTracker.mediaUsage)
       let file=try await client.downloadResultFile(store:jobs,id:id)
       let outcome:NativeMediaFileOutcome
       if method=="mediaJobSave" {

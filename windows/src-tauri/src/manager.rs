@@ -2303,6 +2303,10 @@ impl AppManager {
     let _poll_permit = if matches!(method, "mediaJobPoll" | "mediaJobPollDue" | "mediaJobPause" | "mediaJobResume" | "mediaJobAutoStart" | "mediaJobAutoStop") {
       match POLL_GATE.try_acquire() { Ok(p) => Some(p), Err(_) if method == "mediaJobPollDue" => return Ok(Value::Null), Err(_) => return Err("media poll in progress; try again after it completes".into()) }
     } else { None };
+    if method == "mediaJobUsage" {
+      if !args.is_empty() { return Err("invalid media usage arguments".into()); }
+      return serde_json::to_value(self.usage_tracker.media_usage().snapshot()).map_err(|_| "cannot encode media usage".into());
+    }
     let data_dir = { self.inner.lock().await.user_data_dir.clone() };
     let root = data_dir.join("provider-media-jobs");
     if method == "mediaJobClearPreviewCache" {
@@ -2319,7 +2323,7 @@ impl AppManager {
       "mediaJobCreateDraft" => {
         let request: MediaBridgeDraft = media::bridge_arg(args).map_err(str::to_owned)?;
         let p = self.local_media_provider(&request.provider_id).await?;
-        let client = NativeMediaTransport::new_local_provider(&p.id, &p.base_url, &p.auth_mode, &p.api_key).map_err(str::to_owned)?;
+        let client = NativeMediaTransport::new_local_provider(&p.id, &p.base_url, &p.auth_mode, &p.api_key).map_err(str::to_owned)?.with_usage(self.usage_tracker.media_usage());
         let draft = client.bridge_create_draft(&store, &request).map_err(str::to_owned)?;
         serde_json::to_value(draft).map_err(|_| "cannot encode media draft".into())
       }
@@ -2329,7 +2333,7 @@ impl AppManager {
         let id = request.id.clone();
         let draft = store.load(&id).map_err(str::to_owned)?;
         let p = self.local_media_provider(&draft.provider_id).await?;
-        let client = NativeMediaTransport::new_local_provider(&p.id, &p.base_url, &p.auth_mode, &p.api_key).map_err(str::to_owned)?;
+        let client = NativeMediaTransport::new_local_provider(&p.id, &p.base_url, &p.auth_mode, &p.api_key).map_err(str::to_owned)?.with_usage(self.usage_tracker.media_usage());
         let (input, caps, summary) = client.bridge_prepare_submit(&store, request).map_err(str::to_owned)?;
         // Native OS confirmation, not a renderer-provided boolean. Only explicit Yes proceeds.
         let decision = rfd::AsyncMessageDialog::new()
@@ -2353,7 +2357,7 @@ impl AppManager {
         let id = media::bridge_id(args).map_err(str::to_owned)?;
         let job = store.load(id).map_err(str::to_owned)?;
         let p = self.local_media_provider(&job.provider_id).await?;
-        let client = NativeMediaTransport::new_local_provider(&p.id, &p.base_url, &p.auth_mode, &p.api_key).map_err(str::to_owned)?;
+        let client = NativeMediaTransport::new_local_provider(&p.id, &p.base_url, &p.auth_mode, &p.api_key).map_err(str::to_owned)?.with_usage(self.usage_tracker.media_usage());
         client.check_auto_poll(&job).map_err(str::to_owned)?;
         let summary = format!("Allow repeated status GETs for job {} at {} while Muse Switcher is running, including after reopening. No generation or download will be sent automatically. The local gateway may forward requests. Pause or turn off automatic polling to stop.", job.id, job.provider_origin.as_deref().unwrap_or(""));
         let decision = rfd::AsyncMessageDialog::new().set_title("Muse Switcher — Allow automatic status checks?").set_description(&summary).set_level(rfd::MessageLevel::Warning).set_buttons(rfd::MessageButtons::YesNo).show().await;
@@ -2374,7 +2378,7 @@ impl AppManager {
           let Ok(client) = NativeMediaTransport::new_local_provider(&p.id, &p.base_url, &p.auth_mode, &p.api_key) else { continue };
           if client.check_auto_poll(&job).is_err() { continue; }
           LAST_AUTO_POLL_MS.store(now, std::sync::atomic::Ordering::Relaxed);
-          let result = client.poll_auto_job(&store, &job.id).await.map_err(str::to_owned)?;
+          let result = client.with_usage(self.usage_tracker.media_usage()).poll_auto_job(&store, &job.id).await.map_err(str::to_owned)?;
           return serde_json::to_value(result).map_err(|_| "cannot encode media outcome".into());
         }
         Ok(Value::Null)
@@ -2383,7 +2387,7 @@ impl AppManager {
         let id = media::bridge_id(args).map_err(str::to_owned)?;
         let job = store.load(id).map_err(str::to_owned)?;
         let p = self.local_media_provider(&job.provider_id).await?;
-        let client = NativeMediaTransport::new_local_provider(&p.id, &p.base_url, &p.auth_mode, &p.api_key).map_err(str::to_owned)?;
+        let client = NativeMediaTransport::new_local_provider(&p.id, &p.base_url, &p.auth_mode, &p.api_key).map_err(str::to_owned)?.with_usage(self.usage_tracker.media_usage());
         let result = client.poll_job(&store, id).await.map_err(str::to_owned)?;
         serde_json::to_value(result).map_err(|_| "cannot encode media outcome".into())
       }
@@ -2392,7 +2396,7 @@ impl AppManager {
         let id = media::bridge_id(args).map_err(str::to_owned)?;
         let job = store.load(id).map_err(str::to_owned)?;
         let p = self.local_media_provider(&job.provider_id).await?;
-        let client = NativeMediaTransport::new_local_provider(&p.id, &p.base_url, &p.auth_mode, &p.api_key).map_err(str::to_owned)?;
+        let client = NativeMediaTransport::new_local_provider(&p.id, &p.base_url, &p.auth_mode, &p.api_key).map_err(str::to_owned)?.with_usage(self.usage_tracker.media_usage());
         // Explicit local GET only; the completed job determines the exact route.
         let file = client.download_result_file(&store, id).await.map_err(str::to_owned)?;
         let outcome = if method == "mediaJobSave" {

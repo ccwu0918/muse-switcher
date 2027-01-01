@@ -99,7 +99,7 @@ jobs:
         run: |
           set -euo pipefail
           swiftc -parse-as-library -target "$(uname -m)-apple-macosx14.0" \
-            macos/Sources/ProviderMediaNative.swift tests/provider_native/MediaNativeSmoke.swift \
+            macos/Sources/MediaUsageNative.swift macos/Sources/ProviderMediaNative.swift tests/provider_native/MediaNativeSmoke.swift \
             -o "$RUNNER_TEMP/provider-media-native-smoke"
       - name: Validate native CAS and HTTP with loopback fixture only
         shell: bash

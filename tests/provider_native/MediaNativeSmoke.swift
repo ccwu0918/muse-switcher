@@ -29,7 +29,9 @@ private func rejectingAsync<T>(_ work: () async throws -> T) async -> Bool {
     let root=FileManager.default.temporaryDirectory.appendingPathComponent("muse-media-"+UUID().uuidString,isDirectory:true)
     defer { try? FileManager.default.removeItem(at:root) }
     let store=try NativeMediaJobStore(root:root)
-    let native=try NativeMediaTransport(providerId:"fixture-provider",base:base,key:"fixture-not-a-real-key")
+    let usageRoot=root.appendingPathComponent("usage",isDirectory:true)
+    let mediaUsage=NativeMediaUsageTracker(root:usageRoot)
+    let native=try NativeMediaTransport(providerId:"fixture-provider",base:base,key:"fixture-not-a-real-key",usage:mediaUsage)
     let d=draft("swift-video","video.generate")
     try store.create(d)
     let sub=submitting(d,base)
@@ -176,7 +178,7 @@ private func rejectingAsync<T>(_ work: () async throws -> T) async -> Bool {
     try requireMedia(rejecting{try NativeMediaTransport.localProvider(id:"fixture-provider",base:"https://external.example/v1",auth:"none",key:"")},"external provider blocked")
     try requireMedia(rejecting{try NativeMediaTransport.localProvider(id:"fixture-provider",base:base,auth:"bearer",key:"")},"missing configured key blocked")
     try requireMedia(rejecting{try nativeMediaBridgeDraft([["providerId":"fixture-provider","operation":"image.generate","baseUrl":base]])},"renderer URL refused")
-    let local=try NativeMediaTransport.localProvider(id:"fixture-provider",base:base,auth:"bearer",key:"fixture-not-a-real-key")
+    let local=try NativeMediaTransport.localProvider(id:"fixture-provider",base:base,auth:"bearer",key:"fixture-not-a-real-key",usage:mediaUsage)
     let nativeDraft=try local.bridgeCreateDraft(store:store,args:nativeMediaBridgeDraft([["providerId":"fixture-provider","operation":"image.generate"]]))
     try requireMedia(nativeDraft.state=="draft" && nativeDraft.providerOrigin==base,"local draft provider binding")
     var hostDraft=draft("coord-host","image.generate");hostDraft.providerOrigin=base;try store.create(hostDraft)
@@ -236,6 +238,23 @@ private func rejectingAsync<T>(_ work: () async throws -> T) async -> Bool {
     try requireMedia(rejecting{try nativeMediaBridgeId([["id":hostDraft.id,"path":"/tmp/result.png"]])},"renderer path refused")
     try requireMedia(rejecting{try dispatchNativeMediaMetadata(root:root,method:"mediaJobSave",args:[hostDraft.id])},"metadata router no result RPC")
     print("PASS Swift bound result GET, safe new-file save and bounded selective preview cache")
+    let observations=NativeMediaUsageTracker(root:usageRoot).snapshot()
+    let generated=observations.rows.reduce(UInt64(0)){$0+$1.generation.attempts}
+    let polled=observations.rows.reduce(UInt64(0)){$0+$1.poll.attempts}
+    let downloadedCount=observations.rows.reduce(UInt64(0)){$0+$1.download.attempts}
+    let limited=observations.rows.reduce(UInt64(0)){$0+$1.generation.rateLimited+$1.poll.rateLimited+$1.download.rateLimited}
+    try requireMedia(observations.available && generated==10 && polled==4 && downloadedCount==5 && limited==3,"exact observed request counts separated by operation")
+    try requireMedia(observations.rows.contains(where:{$0.model=="fixture"}) && observations.rows.contains(where:{$0.model==nil}),"model provenance and legacy unknown")
+    let usageFile=usageRoot.appendingPathComponent("media-usage-ledger.json")
+    let usageRaw=try String(contentsOf:usageFile,encoding:.utf8)
+    try requireMedia(!usageRaw.contains("fixture-not-a-real-key") && !usageRaw.contains("local fixture") && !usageRaw.contains(base),"no secrets, prompts or URLs in ledger")
+    try Data("corrupt".utf8).write(to:usageFile)
+    let brokenUsage=NativeMediaUsageTracker(root:usageRoot)
+    try requireMedia(!brokenUsage.snapshot().available,"corrupt ledger fails closed")
+    brokenUsage.record(NativeMediaUsageObservation(providerId:"fixture-provider",model:"fixture",operation:"video.generate",kind:.generation,observedAtMs:1,elapsedMs:10,status:200,receivedBytes:0))
+    let stillCorrupt=try Data(contentsOf:usageFile)
+    try requireMedia(stillCorrupt==Data("corrupt".utf8),"corrupt ledger not overwritten")
+    print("PASS Swift media usage exact counts, reload, privacy and corrupt ledger")
     print("PASS Swift media native smoke")
   }
 }

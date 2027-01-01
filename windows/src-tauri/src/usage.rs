@@ -4,7 +4,8 @@ use crate::models::{
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc,Mutex};
+use crate::media_usage::MediaUsageTracker;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -70,6 +71,7 @@ fn current_hour_start_ms() -> i64 {
 pub struct UsageTracker {
   file_path: PathBuf,
   ledger: Mutex<UsageLedger>,
+  media: Arc<MediaUsageTracker>,
 }
 
 impl UsageTracker {
@@ -82,8 +84,11 @@ impl UsageTracker {
     Self {
       file_path,
       ledger: Mutex::new(ledger),
+      media: Arc::new(MediaUsageTracker::new(user_data_dir)),
     }
   }
+
+  pub(crate) fn media_usage(&self)->Arc<MediaUsageTracker>{Arc::clone(&self.media)}
 
   fn ensure_today_idx(ledger: &mut UsageLedger) -> usize {
     let key = today_date_key();

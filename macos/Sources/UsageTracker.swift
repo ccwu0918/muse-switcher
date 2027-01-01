@@ -10,12 +10,14 @@ struct ExternalApiUsage: Sendable {
 final class UsageTracker: @unchecked Sendable {
   private let lock = NSLock()
   private let fileURL: URL
+  let mediaUsage:NativeMediaUsageTracker
   private var ledger: UsageLedger
   private var saveWorkItem: DispatchWorkItem?
   private let saveQueue = DispatchQueue(label: "com.museswitcher.usage.save", qos: .utility)
 
   init(userDataDir: URL) {
     self.fileURL = userDataDir.appendingPathComponent("usage-ledger.json")
+    self.mediaUsage=NativeMediaUsageTracker(root:userDataDir)
     if let data = try? Data(contentsOf: self.fileURL),
        let decoded = try? JSONDecoder().decode(UsageLedger.self, from: data) {
       self.ledger = decoded

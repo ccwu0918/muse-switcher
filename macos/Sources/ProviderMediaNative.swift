@@ -61,6 +61,7 @@ struct NativeMediaJob: Codable, Equatable, Sendable {
   var state: String
   var createdAtMs: UInt64
   var providerOrigin: String? = nil
+  var model:String? = nil
   var remoteId: String? = nil
   var pollPath: String? = nil
   var contentPath: String? = nil
@@ -76,6 +77,7 @@ struct NativeMediaJob: Codable, Equatable, Sendable {
       ["image.generate","image.edit","video.generate","video.first_frame"].contains(operation),
       ["draft","submitting","queued","running","succeeded","failed","uncertain","polling_stopped"].contains(state)
     else { throw MediaNativeError("invalid job identity or state") }
+    if let model,nativeUsageModel(model) != model || state=="draft"{throw MediaNativeError("invalid stored model identifier")}
     if let o = providerOrigin {
       guard try mediaOrigin(o) == o else { throw MediaNativeError("noncanonical provider origin") }
     } else if state != "draft" { throw MediaNativeError("missing provider origin") }
@@ -103,6 +105,7 @@ struct NativeMediaJob: Codable, Equatable, Sendable {
 private func validateNativeMediaTransition(_ old: NativeMediaJob, _ next: NativeMediaJob) throws {
   try old.validate(); try next.validate()
   guard old.id == next.id, old.providerId == next.providerId, old.operation == next.operation, old.createdAtMs == next.createdAtMs,
+        old.state=="draft" || old.model==next.model,
         old.providerOrigin == nil || old.providerOrigin == next.providerOrigin,
         old.remoteId == nil || old.remoteId == next.remoteId,
         old.pollPath == nil || old.pollPath == next.pollPath,
@@ -152,7 +155,7 @@ final class NativeMediaJobStore: @unchecked Sendable {
     let bytes=try h.read(upToCount:mediaRecordLimit+1) ?? Data()
     guard bytes.count <= mediaRecordLimit,
       let object=try JSONSerialization.jsonObject(with:bytes) as? [String:Any],
-      Set(object.keys).isSubset(of:Set(["id","providerId","operation","state","createdAtMs","providerOrigin","remoteId","pollPath","contentPath","resultPath","resumedState","autoPoll","pollNotBeforeMs","pollFailures","pollError"]))
+      Set(object.keys).isSubset(of:Set(["id","providerId","operation","state","createdAtMs","providerOrigin","model","remoteId","pollPath","contentPath","resultPath","resumedState","autoPoll","pollNotBeforeMs","pollFailures","pollError"]))
     else { throw MediaNativeError("invalid job record") }
     let result=try JSONDecoder().decode(NativeMediaJob.self,from:bytes)
     try result.validate()
@@ -268,12 +271,13 @@ final class NativeMediaTransport: @unchecked Sendable {
   private let providerId: String
   private let origin: String
   private let key: String?
-  init(providerId: String, base: String, key: String?) throws {
+  private let usage:NativeMediaUsageTracker?
+  init(providerId: String, base: String, key: String?,usage:NativeMediaUsageTracker?=nil) throws {
     guard mediaId(providerId) else { throw MediaNativeError("invalid provider identity") }
     if let key {
       guard !key.isEmpty, key.utf8.count<=4096, key.utf8.allSatisfy({ (33...126).contains($0) }) else { throw MediaNativeError("invalid provider credential") }
     }
-    self.providerId=providerId; self.origin=try mediaOrigin(base); self.key=key
+    self.providerId=providerId; self.origin=try mediaOrigin(base); self.key=key;self.usage=usage
   }
   private func binding(_ job: NativeMediaJob,_ req: NativeMediaRequest) throws -> NativeMediaResponseKind {
     let kind=try validateMediaRequest(job,req)
@@ -293,6 +297,19 @@ final class NativeMediaTransport: @unchecked Sendable {
   }
   private func execute(_ job: NativeMediaJob, _ request: NativeMediaRequest) async throws -> NativeMediaResponse {
     let kind=try binding(job,request)
+    let requestKind:NativeMediaRequestKind=request.method=="POST" ? .generation : job.state=="succeeded" ? .download : .poll
+    let started=DispatchTime.now().uptimeNanoseconds
+    var response:NativeMediaResponse?
+    defer{
+      if let usage,let now=try? nativeMediaNowMs(){
+        usage.record(NativeMediaUsageObservation(providerId:job.providerId,model:job.model,operation:job.operation,
+          kind:requestKind,observedAtMs:now,elapsedMs:(DispatchTime.now().uptimeNanoseconds-started)/1_000_000,
+          status:response?.status,receivedBytes:UInt64(response?.body.count ?? 0)))
+      }
+    }
+    let result=try await executeWire(job,request,kind);response=result;return result
+  }
+  private func executeWire(_ job:NativeMediaJob,_ request:NativeMediaRequest,_ kind:NativeMediaResponseKind) async throws -> NativeMediaResponse {
     let expected=origin+request.path
     guard let url=URL(string:expected) else { throw MediaNativeError("invalid media URL") }
     var req=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:120)
@@ -554,7 +571,7 @@ extension NativeMediaTransport {
   func submitJob(store:NativeMediaJobStore,id:String,caps:NativeMediaCapabilities,input:NativeMediaInput) async throws -> NativeMediaOutcome {
     let draft=try store.load(id)
     let request=try mediaInputRequest(draft,caps,input)
-    var begun=draft;begun.state="submitting";begun.providerOrigin=origin
+    var begun=draft;begun.state="submitting";begun.providerOrigin=origin;begun.model=nativeUsageModel(input.model)
     _=try binding(begun,request)
     try store.compareAndSet(draft,begun)
     let outcome:NativeMediaOutcome
@@ -655,7 +672,7 @@ func nativeMediaBridgeId(_ args:[Any]) throws -> String{
   return id
 }
 extension NativeMediaTransport{
-  static func localProvider(id:String,base:String,auth:String,key:String) throws -> NativeMediaTransport{
+  static func localProvider(id:String,base:String,auth:String,key:String,usage:NativeMediaUsageTracker?=nil) throws -> NativeMediaTransport{
     let canonical=try mediaOrigin(base)
     guard canonical.hasPrefix("http://") else{throw MediaNativeError("desktop media preview requires numeric HTTP loopback provider")}
     let credential:String?
@@ -664,7 +681,7 @@ extension NativeMediaTransport{
     case "bearer" where !key.isEmpty:credential=key
     default:throw MediaNativeError("local media provider requires explicit authentication configuration")
     }
-    return try NativeMediaTransport(providerId:id,base:canonical,key:credential)
+    return try NativeMediaTransport(providerId:id,base:canonical,key:credential,usage:usage)
   }
   func bridgeCreateDraft(store:NativeMediaJobStore,args:NativeMediaBridgeDraft) throws -> NativeMediaJob{
     guard args.providerId==providerId else{throw MediaNativeError("provider binding changed")}

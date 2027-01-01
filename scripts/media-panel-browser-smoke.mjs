@@ -20,7 +20,14 @@ const harness=String.raw`
 import {createMediaPanel} from "./panel.js";
 const calls=[];let jobs=[],n=0,cancel=false;
 const origin="http://127.0.0.1:8000";
+const counts=(attempts,ok,errors,unconfirmed,rateLimited,elapsedMs,receivedBytes=0)=>({attempts,validated2xx:ok,httpErrors:errors,unconfirmed,rateLimited,elapsedMs,receivedBytes});
+const day=Math.floor(Date.now()/86400000)*86400000;
+const usageFixture={available:true,updatedAtMs:Date.now(),droppedEvents:0,rows:[
+ {dayStartMs:day,providerId:"fixture-provider",model:"fixture-model",operation:"image.generate",generation:counts(2,1,1,0,1,200),poll:counts(3,2,0,1,0,300),download:counts(1,1,0,0,0,50,69)},
+ {dayStartMs:day-86400000,providerId:"fixture-provider",model:"fixture-model",operation:"video.generate",generation:counts(1,1,0,0,0,100),poll:counts(0,0,0,0,0,0),download:counts(0,0,0,0,0,0)}
+]};
 const api={
+ usage:async()=>{calls.push(["usage"]);return usageFixture;},
  list:async()=>{calls.push(["list"]);return jobs.slice();},
  get:async id=>jobs.find(j=>j.id===id),
  createDraft:async input=>{calls.push(["create",input]);const job={id:"fixture-"+(++n),providerId:input.providerId,operation:input.operation,state:"draft",createdAtMs:1735689600000+n,providerOrigin:origin};jobs.unshift(job);return job;},
@@ -61,7 +68,11 @@ try{
   {id:"external",name:"不允許的外部供應商",baseUrl:"https://external.example/v1",model:"fixture",authMode:"none",hasCredential:false}
  ],z=>z);
  await idle();
- check(calls.length===1&&calls[0][0]==="list","only metadata on mount");
+ check(calls.length===2&&calls[0][0]==="list"&&calls[1][0]==="usage","only metadata on mount");
+ check(document.body.innerText.includes("媒體 API 用量（本機觀測）")&&document.body.innerText.includes("費用未知"),"usage labels");
+ const period=[...document.querySelectorAll("select")].at(-1);choose(period,"1");
+ const stat=[...document.querySelectorAll(".media-usage .media-field")].find(x=>x.innerText.includes("生成請求"));
+ check(stat?.innerText.includes("2"),"daily period aggregation");
  check(document.querySelector("select").options.length===1,"external provider filtered");
  prompt("本機文生圖");await submit();
  check(last("create").operation==="image.generate"&&last("submit").prompt==="本機文生圖","image form values");
@@ -96,7 +107,7 @@ try{
  check(calls.filter(x=>x[0]==="create").length===5,"one draft per explicit action");
  panel.dispose();
  document.body.dataset.test="PASS";
- document.body.dataset.cases="4-media-operations-opt-in-scheduler-pause-resume-poll-cancel-save-preview-cache";
+ document.body.dataset.cases="4-media-operations-usage-period-opt-in-scheduler-pause-resume-poll-cancel-save-preview-cache";
 }catch(e){document.body.dataset.test="FAIL";document.body.dataset.error=String(e);}
 await fetch("/report",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({test:document.body.dataset.test,cases:document.body.dataset.cases,error:document.body.dataset.error})});
 `;
@@ -132,9 +143,9 @@ try{
     timer=setTimeout(()=>reject(Error("Browser report timed out: "+err)),45000);
   })]);
   assert.equal(result.test,"PASS",result.error||"browser smoke did not pass");
-  assert.equal(result.cases,"4-media-operations-opt-in-scheduler-pause-resume-poll-cancel-save-preview-cache");
+  assert.equal(result.cases,"4-media-operations-usage-period-opt-in-scheduler-pause-resume-poll-cancel-save-preview-cache");
  }finally{clearTimeout(timer);}
- console.log("PASS Chromium real DOM: four operations, reference picker, pause/resume/poll, cancelled mock consent, save/preview/cache actions, opt-in scheduler and no automatic submission");
+ console.log("PASS Chromium real DOM: four operations, reference picker, pause/resume/poll, cancelled mock consent, save/preview/cache actions, usage period, opt-in scheduler and no automatic submission");
 }finally{
  if(proc&&proc.exitCode===null&&proc.signalCode===null){const closed=new Promise(resolve=>proc.once("close",resolve));proc.kill("SIGKILL");await closed;}
  if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}

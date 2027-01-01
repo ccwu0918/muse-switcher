@@ -37,6 +37,7 @@ export interface DesktopMediaFileOutcome {
 export interface DesktopMediaCacheOutcome { removed: number; remaining: number }
 export interface DesktopMediaApi {
   list(): Promise<MediaJob[]>;
+  usage():Promise<MediaUsageSnapshot>;
   get(id: string): Promise<MediaJob>;
   pause(id: string): Promise<MediaJob>;
   resume(id: string): Promise<MediaJob>;
@@ -88,4 +89,44 @@ export async function encodeMediaReferences(files:readonly File[]):Promise<Deskt
     refs.push({mime:file.type,base64:btoa(data)});
   }
   return refs;
+}
+
+// Native media observations; not provider billing data or asset counts.
+export interface MediaUsageCounts {
+  attempts:number; validated2xx:number; httpErrors:number; unconfirmed:number;
+  rateLimited:number; elapsedMs:number; receivedBytes:number;
+}
+export interface MediaUsageRow {
+  dayStartMs:number; providerId:string; model?:string|null; operation:MediaOperation;
+  generation:MediaUsageCounts; poll:MediaUsageCounts; download:MediaUsageCounts;
+}
+export interface MediaUsageSnapshot { available:boolean; updatedAtMs:number; droppedEvents:number; rows:MediaUsageRow[] }
+export type MediaUsagePeriod=1|7|30;
+const DAY=86_400_000;
+const blankCounts=():MediaUsageCounts=>({attempts:0,validated2xx:0,httpErrors:0,unconfirmed:0,rateLimited:0,elapsedMs:0,receivedBytes:0});
+const metrics=["attempts","validated2xx","httpErrors","unconfirmed","rateLimited","elapsedMs","receivedBytes"] as const;
+const addCounts=(a:MediaUsageCounts,b:MediaUsageCounts)=>{
+  for(const k of metrics)if(Number.isSafeInteger(b[k])&&b[k]>=0)a[k]=Math.min(Number.MAX_SAFE_INTEGER,a[k]+b[k]);
+};
+const actions=["generation","poll","download"] as const;
+export interface MediaUsageTotals {generation:MediaUsageCounts;poll:MediaUsageCounts;download:MediaUsageCounts}
+const blankTotals=():MediaUsageTotals=>({generation:blankCounts(),poll:blankCounts(),download:blankCounts()});
+const addTotals=(a:MediaUsageTotals,b:MediaUsageTotals)=>{for(const k of actions)addCounts(a[k],b[k]);};
+export function combineMediaUsage(t:MediaUsageTotals):MediaUsageCounts{const out=blankCounts();for(const k of actions)addCounts(out,t[k]);return out;}
+export interface MediaUsageGroup extends MediaUsageTotals{providerId:string;model:string|null;operation:MediaOperation}
+export interface MediaUsageDay extends MediaUsageTotals{dayStartMs:number}
+export function summarizeMediaUsage(snapshot:MediaUsageSnapshot,days:MediaUsagePeriod,nowMs:number){
+  const today=Math.floor(nowMs/DAY)*DAY,first=today-(days-1)*DAY;
+  const totals=blankTotals(),groups=new Map<string,MediaUsageGroup>(),daily:Array<MediaUsageDay>=[];
+  for(let day=first;day<=today;day+=DAY)daily.push({...blankTotals(),dayStartMs:day});
+  for(const row of snapshot.rows){
+    if(!Number.isSafeInteger(row.dayStartMs)||row.dayStartMs<first||row.dayStartMs>today||row.dayStartMs%DAY!==0)continue;
+    const day=daily[(row.dayStartMs-first)/DAY];if(!day)continue;
+    addTotals(totals,row);addTotals(day,row);
+    const key=JSON.stringify([row.providerId,row.model??null,row.operation]);
+    let group=groups.get(key);
+    if(!group){group={...blankTotals(),providerId:row.providerId,model:row.model??null,operation:row.operation};groups.set(key,group);}
+    addTotals(group,row);
+  }
+  return {totals,daily,groups:[...groups.values()].sort((a,b)=>combineMediaUsage(b).attempts-combineMediaUsage(a).attempts||a.providerId.localeCompare(b.providerId))};
 }

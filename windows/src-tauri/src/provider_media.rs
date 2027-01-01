@@ -3,6 +3,8 @@
 #![allow(dead_code)]
 
 use futures_util::StreamExt;
+use crate::media_usage::{MediaUsageTracker,MediaUsageObservation,MediaRequestKind,usage_model};
+use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use std::{fs::{self, File, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, time::Duration};
 use url::Url;
@@ -61,6 +63,8 @@ pub(crate) struct MediaJobRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_origin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll_path: Option<String>,
@@ -87,6 +91,7 @@ impl MediaJobRecord {
             || !matches!(self.state.as_str(),"draft"|"submitting"|"queued"|"running"|"succeeded"|"failed"|"uncertain"|"polling_stopped") {
             return Err("invalid job identity or state");
         }
+        if self.model.as_ref().is_some_and(|m|usage_model(m).as_ref()!=Some(m)||self.state=="draft"){return Err("invalid stored model identifier");}
         match &self.provider_origin {
             Some(o) if origin(o).ok().as_ref() == Some(o) => (),
             None if self.state == "draft" => (),
@@ -125,6 +130,7 @@ fn valid_transition(previous: &MediaJobRecord, next: &MediaJobRecord) -> MediaRe
     previous.validate()?; next.validate()?;
     if previous.id!=next.id || previous.provider_id!=next.provider_id || previous.operation!=next.operation ||
         previous.created_at_ms!=next.created_at_ms ||
+        previous.state!="draft" && previous.model!=next.model ||
         previous.provider_origin.is_some() && previous.provider_origin!=next.provider_origin ||
         previous.remote_id.is_some() && previous.remote_id!=next.remote_id ||
         previous.poll_path.is_some() && previous.poll_path!=next.poll_path ||
@@ -282,7 +288,7 @@ fn valid_signature(mime:&str,body:&[u8])->bool{
     }
 }
 
-pub(crate) struct NativeMediaTransport { provider_id:String, origin:String, key:Option<reqwest::header::HeaderValue>, client:reqwest::Client }
+pub(crate) struct NativeMediaTransport { provider_id:String, origin:String, key:Option<reqwest::header::HeaderValue>, client:reqwest::Client, usage:Option<Arc<MediaUsageTracker>> }
 impl NativeMediaTransport {
     /// The caller supplies only an explicitly approved, configured provider.
     /// No browser sessions or arbitrary headers. HTTP restricted to numeric loopback.
@@ -300,8 +306,9 @@ impl NativeMediaTransport {
         let client=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(120)).build().map_err(|_|"cannot initialize media HTTP client")?;
-        Ok(Self{provider_id:provider_id.into(),origin,key,client})
+        Ok(Self{provider_id:provider_id.into(),origin,key,client,usage:None})
     }
+    pub(crate) fn with_usage(mut self,usage:Arc<MediaUsageTracker>)->Self{self.usage=Some(usage);self}
     /// Commit the transition before sending one POST. Keep the record in
     /// submitting until the upper layer atomically records a validated outcome.
     pub(crate) async fn submit_once(&self,store:&MediaJobStore,draft:&MediaJobRecord,submitting:&MediaJobRecord,req:MediaRequest)->MediaResult<MediaResponse>{
@@ -321,6 +328,18 @@ impl NativeMediaTransport {
     }
     async fn execute(&self,job:&MediaJobRecord,req:MediaRequest)->MediaResult<MediaResponse>{
         let kind=self.check_binding(job,&req)?;
+        let request_kind=if req.method=="POST"{MediaRequestKind::Generation}else if job.state=="succeeded"{MediaRequestKind::Download}else{MediaRequestKind::Poll};
+        let started=std::time::Instant::now();
+        let result=self.execute_wire(job,req,kind).await;
+        if let (Some(usage),Ok(now))=(&self.usage,media_now_ms()){
+            let response=result.as_ref().ok();
+            usage.record(MediaUsageObservation{provider_id:&job.provider_id,model:job.model.as_deref(),operation:&job.operation,
+                kind:request_kind,observed_at_ms:now,elapsed_ms:started.elapsed().as_millis().min(600_000) as u64,
+                status:response.map(|r|r.status),received_bytes:response.map_or(0,|r|r.body.len() as u64)});
+        }
+        result
+    }
+    async fn execute_wire(&self,_job:&MediaJobRecord,req:MediaRequest,kind:ResponseKind)->MediaResult<MediaResponse>{
         let expected=format!("{}{}",self.origin,req.path);
         let mut request=if req.method=="POST"{self.client.post(&expected)}else{self.client.get(&expected)};
         request=request.header("Cache-Control","no-store").header("Accept",match kind{ResponseKind::Json=>"application/json",ResponseKind::Image=>"image/png, image/jpeg, image/webp",ResponseKind::Video=>"video/mp4"});
@@ -560,7 +579,7 @@ impl NativeMediaTransport {
         if !caps.enabled.iter().any(|s|s==op){return Err("media capability not approved");}
         let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"invalid clock")?.as_millis();
         let draft=MediaJobRecord{id:uuid::Uuid::new_v4().to_string(),provider_id:self.provider_id.clone(),operation:op.into(),state:"draft".into(),
-            created_at_ms:u64::try_from(now).map_err(|_|"invalid clock")?,provider_origin:Some(self.origin.clone()),remote_id:None,
+            created_at_ms:u64::try_from(now).map_err(|_|"invalid clock")?,provider_origin:Some(self.origin.clone()),model:None,remote_id:None,
             poll_path:None,content_path:None,result_path:None,resumed_state:None,auto_poll:None,poll_not_before_ms:None,poll_failures:None,poll_error:None};
         store.create(&draft)?;Ok(draft)
     }
@@ -569,7 +588,7 @@ impl NativeMediaTransport {
     pub(crate) async fn submit_job(&self,store:&MediaJobStore,id:&str,caps:&MediaCapabilities,input:&MediaInput)->MediaResult<MediaOutcome>{
         let draft=store.load(id)?;
         let req=media_input_request(&draft,caps,input)?;
-        let mut begun=draft.clone();begun.state="submitting".into();
+        let mut begun=draft.clone();begun.state="submitting".into();begun.model=usage_model(&input.model);
         begun.provider_origin=Some(self.origin.clone());
         self.check_binding(&begun,&req)?;
         store.compare_and_set(&draft,&begun)?;
@@ -872,7 +891,7 @@ mod tests {
     impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
     fn draft(op:&str)->MediaJobRecord{
         MediaJobRecord{id:"fixture-job".into(),provider_id:"fixture-provider".into(),operation:op.into(),state:"draft".into(),created_at_ms:1234,
-            provider_origin:None,remote_id:None,poll_path:None,content_path:None,result_path:None,resumed_state:None,auto_poll:None,poll_not_before_ms:None,poll_failures:None,poll_error:None}
+            provider_origin:None,model:None,remote_id:None,poll_path:None,content_path:None,result_path:None,resumed_state:None,auto_poll:None,poll_not_before_ms:None,poll_failures:None,poll_error:None}
     }
     fn submitting(d:&MediaJobRecord,base:&str)->MediaJobRecord{let mut j=d.clone();j.state="submitting".into();j.provider_origin=Some(origin(base).unwrap());j}
     fn post(path:&str)->MediaRequest{MediaRequest{method:"POST".into(),path:path.into(),content_type:Some("application/json".into()),body:br#"{"model":"fixture","prompt":"local fixture"}"#.to_vec(),idempotency_key:Some("fixture-job".into())}}
@@ -1045,7 +1064,8 @@ mod tests {
         let body=br#"{"id":"r1","status":"completed","result":{"url":"/v1/media/fixture.mp4"}}"#.to_vec();
         let (base,server)=fixture("200 OK",&format!("Content-Type: application/json\r\nContent-Length: {}\r\n",body.len()),body);
         let dir=Temp::new();let store=MediaJobStore::new(&dir.0).unwrap();
-        let native=NativeMediaTransport::new("fixture-provider",&base,None).unwrap();let c=caps();
+        let usage=Arc::new(MediaUsageTracker::new(&dir.0.join("usage")));
+        let native=NativeMediaTransport::new("fixture-provider",&base,None).unwrap().with_usage(Arc::clone(&usage));let c=caps();
         let d=native.create_draft(&store,"video.generate",&c).unwrap();
         let sub=submitting(&d,&base);store.compare_and_set(&d,&sub).unwrap();
         let queued=media_response_job(&sub,&serde_json::json!({"id":"r1","status":"queued"}),Some(&c));
@@ -1058,6 +1078,9 @@ mod tests {
         assert_eq!(outcome.job.state,"succeeded");assert_eq!(outcome.job.result_path.as_deref(),Some("/v1/media/fixture.mp4"));
         assert_eq!(store.load(&d.id).unwrap(),outcome.job);
         assert!(server.join().unwrap().starts_with("GET /v1/videos/r1 "));
+        let observed=usage.snapshot();assert!(observed.available);assert_eq!(observed.rows.len(),1);
+        assert_eq!(observed.rows[0].poll.attempts,1);assert_eq!(observed.rows[0].generation.attempts,0);
+        assert_eq!(observed.rows[0].poll.validated_2xx,1);
     }
     #[tokio::test]
     async fn poll_rate_limit_is_persistent_and_blocks_early_get(){
@@ -1123,12 +1146,15 @@ mod tests {
     #[tokio::test]
     async fn coordinator_http_failure_marks_submission_uncertain(){
         let (base,server)=fixture("429 Too Many Requests","Retry-After: 7200\r\nContent-Length: 0\r\n",vec![]);
-        let dir=Temp::new();let store=MediaJobStore::new(&dir.0).unwrap();let native=NativeMediaTransport::new("fixture-provider",&base,None).unwrap();
+        let dir=Temp::new();let store=MediaJobStore::new(&dir.0).unwrap();let usage=Arc::new(MediaUsageTracker::new(&dir.0.join("usage")));let native=NativeMediaTransport::new("fixture-provider",&base,None).unwrap().with_usage(Arc::clone(&usage));
         let c=caps();let mut i=input();i.duration=Some(6);let d=native.create_draft(&store,"video.generate",&c).unwrap();
         let result=native.submit_job(&store,&d.id,&c,&i).await.unwrap();
         assert_eq!(result.job.state,"uncertain");assert_eq!(result.retry_after_seconds,Some(7200));assert_eq!(result.error,Some("http"));
         assert!(native.submit_job(&store,&d.id,&c,&i).await.is_err());
         assert!(server.join().unwrap().starts_with("POST /v1/videos "));
+        let snap=usage.snapshot();assert!(snap.available);assert_eq!(snap.rows.len(),1);
+        assert_eq!(snap.rows[0].generation.attempts,1);assert_eq!(snap.rows[0].generation.rate_limited,1);
+        assert_eq!(snap.rows[0].model.as_deref(),Some(i.model.as_str()));
     }
     #[test]
     fn coordinator_response_parser_rejects_foreign_and_ambiguous_results(){

@@ -410,6 +410,7 @@ export type NativeMediaJobApi = import("../shared/mediaDesktop").DesktopMediaApi
 export function createNativeMediaJobApi(): NativeMediaJobApi {
   return {
     list: () => invoke("mediaJobList"),
+    usage: () => invoke("mediaJobUsage"),
     get: id => invoke("mediaJobGet", id),
     pause: id => invoke("mediaJobPause", id),
     resume: id => invoke("mediaJobResume", id),

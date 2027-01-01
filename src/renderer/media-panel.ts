@@ -1,5 +1,6 @@
 import type { MediaJob, MediaOperation, MediaState } from "../shared/providerMedia";
 import {eligibleLocalMediaProvider,localMediaOrigin,isVideoOperation,validateMediaComposition,encodeMediaReferences,MEDIA_RATIOS,
+  summarizeMediaUsage,combineMediaUsage,type MediaUsageSnapshot,type MediaUsagePeriod,
   type LocalMediaProvider,type DesktopMediaApi,type DesktopMediaOutcome,type DesktopMediaFileOutcome} from "../shared/mediaDesktop";
 
 type Bi=(zh:string,en:string)=>string;
@@ -13,6 +14,8 @@ export function createMediaPanel(api:DesktopMediaApi) {
   let providerId="",operation:MediaOperation="image.generate",model="",prompt="",ratio="16:9",duration=6,files:File[]=[];
   let asyncImages=false,videoContent=false,idempotencyKey=false;
   let schedulerBusy=false;
+  let usage:MediaUsageSnapshot|null=null,usagePeriod:MediaUsagePeriod=7;
+  let usageReadFailed=false;
   const deadline=(j:MediaJob)=>Number.isSafeInteger(j.pollNotBeforeMs)&&j.pollNotBeforeMs!>0?j.pollNotBeforeMs!:0;
   const waitUntil=(j:MediaJob)=>Math.max(deadline(j),...jobs.filter(v=>v.providerId===j.providerId&&v.providerOrigin===j.providerOrigin&&
     (v.pollError==="rate_limit"||v.pollError==="retry_after_unrecognized")).map(deadline));
@@ -22,7 +25,7 @@ export function createMediaPanel(api:DesktopMediaApi) {
     try {
       const result=await api.pollDue();
       // Refresh authoritative state after a background result, never resubmit.
-      if(result&&!busy){const fresh=await api.list();if(!busy){jobs=fresh;loaded=true;paint();}}
+      if(result&&!busy){const fresh=await api.list();await reloadUsage();if(!busy){jobs=fresh;loaded=true;paint();}}
     }catch{/* manager refuses inaccessible/locked jobs; no automatic POST, no sensitive error data */}
     finally{schedulerBusy=false;}
   }
@@ -50,6 +53,9 @@ export function createMediaPanel(api:DesktopMediaApi) {
     isError=Boolean(r.error)||r.job.state==="uncertain"||r.job.state==="failed";
     message=label(...stateLabels[r.job.state])+(r.status!=null?" · HTTP "+r.status:"")+(r.retryAfterSeconds!=null?" · Retry-After "+r.retryAfterSeconds+"s":"");
   }
+  async function reloadUsage(){
+    try{usage=await api.usage();usageReadFailed=false;}catch{usageReadFailed=true;}
+  }
   async function reload(){jobs=await api.list();loaded=true;}
   async function action(fn:()=>Promise<void>,reloadOnError=false,errorMessage?:string){
     if(busy)return;
@@ -58,7 +64,7 @@ export function createMediaPanel(api:DesktopMediaApi) {
     catch {
       isError=true;message=errorMessage??label("操作未完成，請重新整理任務紀錄；若曾提交，請勿自動重送。","Action not completed. Refresh the job records; never automatically repeat a submission.");
       if(reloadOnError){try{await reload();}catch{/* preserve the prior metadata */}}
-    }finally{busy=false;paint();}
+    }finally{await reloadUsage();busy=false;paint();}
   }
   function resultOutcome(r:DesktopMediaFileOutcome) {
     const size=Number.isSafeInteger(r.byteCount)&&r.byteCount>=0?" · "+(r.byteCount/(1024*1024)).toFixed(2)+" MiB":"";
@@ -117,6 +123,46 @@ export function createMediaPanel(api:DesktopMediaApi) {
   function check(caption:string,value:boolean,onChange:(v:boolean)=>void){
     const box=el("label",undefined,"media-check"),input=el("input");input.type="checkbox";input.checked=value;input.disabled=busy;input.onchange=()=>onChange(input.checked);box.append(input,el("span",caption));return box;
   }
+  function usageSection(){
+    const section=el("section",undefined,"media-usage");
+    section.append(el("h3",label("媒體 API 用量（本機觀測）","Media API usage (locally observed)")));
+    section.append(el("p",label("依 UTC 日期統計。生成、狀態查詢、下載分開計量；非供應商帳單或生成張數。費用未知。","UTC dates. Separate generation, status checks and downloads; not provider bills or asset counts. Cost unknown."),"hint-text"));
+    if(usageReadFailed||usage?.available===false)section.append(el("p",label("用量帳本讀取或寫入異常；統計可能不完整。","Usage ledger unavailable; counts may be incomplete."),"media-status media-error"));
+    if(!usage){section.append(el("p",label("尚未載入用量資料","Usage not loaded"),"hint-text"));return section;}
+    if(usage.droppedEvents>0)section.append(el("p",label("因容量或驗證限制未納入的觀測數：","Observations not recorded due to capacity or validation: ")+usage.droppedEvents,"hint-text"));
+    const choices=[{value:"1",text:label("今天（UTC）","Today (UTC)")},{value:"7",text:label("最近 7 天","Last 7 days")},{value:"30",text:label("最近 30 天","Last 30 days")}] as const;
+    section.append(selectField(label("統計期間","Period"),choices,String(usagePeriod) as "1"|"7"|"30",v=>{usagePeriod=Number(v) as MediaUsagePeriod;paint();}));
+    const report=summarizeMediaUsage(usage,usagePeriod,Date.now()),total=combineMediaUsage(report.totals);
+    const summary=el("div",undefined,"media-form-grid");
+    for(const [name,value] of [
+      [label("生成請求","Generation requests"),report.totals.generation.attempts],
+      [label("狀態查詢","Status checks"),report.totals.poll.attempts],
+      [label("結果下載","Result downloads"),report.totals.download.attempts],
+      [label("限流回應","Rate-limited responses"),total.rateLimited],
+      [label("已接收 2xx","Accepted 2xx"),total.validated2xx],
+      [label("非 2xx／未確認","Non-2xx / unconfirmed"),total.httpErrors+total.unconfirmed],
+      [label("平均請求耗時","Average request latency"),total.attempts?Math.round(total.elapsedMs/total.attempts)+" ms":"—"],
+      [label("收到的媒體資料","Received media bytes"),(report.totals.download.receivedBytes/(1024*1024)).toFixed(2)+" MiB"]
+    ] as const){const box=el("div",undefined,"media-field");box.append(el("span",name,"hint-text"),el("strong",String(value)));summary.append(box);}
+    section.append(summary);
+    const retained=jobs.filter(j=>j.state==="succeeded").length;
+    section.append(el("p",label("本機保留的成功任務（不受期間篩選）：","Succeeded jobs retained locally (all retained): ")+retained,"hint-text"));
+    const details=el("details"),title=el("summary",label("供應商／模型／操作明細","Provider / model / operation details"));
+    details.append(title);
+    for(const g of report.groups.slice(0,30)){
+      const c=combineMediaUsage(g),row=el("div",undefined,"media-job-row");
+      const info=el("div",undefined,"media-job-info");
+      info.append(el("strong",g.providerId+" · "+(g.model??label("未知模型","Unknown model"))+" · "+label(...opLabels[g.operation])),
+        el("div",label("生成／查詢／下載：","Generation / poll / download: ")+[g.generation.attempts,g.poll.attempts,g.download.attempts].join(" / ")+" · "+label("限流：","429: ")+c.rateLimited+" · "+label("2xx：","2xx: ")+c.validated2xx+"/"+c.attempts,"hint-text"));
+      row.append(info);details.append(row);
+    }
+    if(report.groups.length>30)details.append(el("p",label("僅顯示前 30 組（總計包含所有組）。","Showing first 30 groups (totals include all groups)."),"hint-text"));
+    if(!report.groups.length)details.append(el("p",label("本期間尚無資料","No observations in this period"),"hint-text"));
+    section.append(details);
+    const days=el("details");days.append(el("summary",label("逐日趨勢（UTC）","Daily trend (UTC)")));
+    for(const d of report.daily){const total=combineMediaUsage(d);days.append(el("p",new Date(d.dayStartMs).toISOString().slice(0,10)+" · "+label("生成／查詢／下載：","Generation / poll / download: ")+[d.generation.attempts,d.poll.attempts,d.download.attempts].join(" / ")+" · "+label("限流：","429: ")+total.rateLimited,"hint-text"));}
+    section.append(days);return section;
+  }
   function paint(){
     if(!host?.isConnected)return;
     const p=providers.filter(eligibleLocalMediaProvider);
@@ -148,6 +194,7 @@ export function createMediaPanel(api:DesktopMediaApi) {
       panel.append(checks,button(label("建立任務並確認生成","Create job & confirm generation"),submit,false,true));
     }
     if(message){const status=el("p",message,isError?"media-status media-error":"media-status");status.setAttribute("role","status");panel.append(status);}
+    panel.append(usageSection());
     const head=el("div",undefined,"row media-jobs-head");head.append(el("h3",label("本機任務紀錄","Local job records")),button(label("重新整理","Refresh"),()=>{void action(reload);}),button(label("清除預覽暫存","Clear preview cache"),clearCache));
     panel.append(head);
     if(!jobs.length)panel.append(el("p",loaded?label("尚無任務","No jobs yet"):label("尚未載入任務紀錄","Job records not loaded"),"hint-text"));

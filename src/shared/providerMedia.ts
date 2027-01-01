@@ -16,6 +16,8 @@ export interface MediaJob {
   remoteId?: string;
   /** Wire adapter binds a submitted job to this origin; no credentials or query strings. */
   providerOrigin?: string;
+  /** Sanitized model identifier recorded at native submission; older jobs omit it. */
+  model?: string;
   /** Same-origin result path persisted for later download. */
   resultPath?: string;
   pollPath?: string;
