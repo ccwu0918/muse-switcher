@@ -4,9 +4,9 @@
 
 use futures_util::StreamExt;
 use crate::media_usage::{MediaUsageTracker,MediaUsageObservation,MediaRequestKind,usage_model};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
-use std::{fs::{self, File, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, time::Duration};
+use std::{fs::{self, File, OpenOptions}, io::{Read, Seek, SeekFrom, Write}, path::{Path, PathBuf}, time::Duration};
 use url::Url;
 
 const MIB: usize = 1024 * 1024;
@@ -155,6 +155,47 @@ fn private_new_file(path: &Path) -> std::io::Result<File> {
     options.create_new(true).write(true);
     #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
     options.open(path)
+}
+// The temporary data has no reusable path: Unix unlinks before any bytes are
+// written, Windows asks the kernel to delete the file when the handle closes.
+// Never scan or remove a user-selected directory on restart.
+const DOWNLOAD_STAGING_DIR:&str="download-staging";
+struct MediaDownloadStage { file:File, prefix:Vec<u8>, count:usize }
+impl MediaDownloadStage {
+    fn new(root:&Path)->MediaResult<Self>{
+        let staging=MediaJobStore::new(&root.join(DOWNLOAD_STAGING_DIR))?;
+        let path=staging.root.join(format!("stage-{}.part",uuid::Uuid::new_v4().simple()));
+        let mut options=OpenOptions::new();
+        options.create_new(true).read(true).write(true);
+        #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+        #[cfg(windows)] {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_FLAG_DELETE_ON_CLOSE; no ordinary-file fallback.
+            options.custom_flags(0x04000000);
+        }
+        let file=options.open(&path).map_err(|_|"cannot create private media staging file")?;
+        #[cfg(unix)] {
+            if fs::remove_file(&path).is_err(){
+                drop(file);
+                return Err("cannot unlink private media staging file");
+            }
+        }
+        #[cfg(not(any(unix,windows)))] {
+            drop(file); let _=fs::remove_file(&path);
+            return Err("private media staging unsupported");
+        }
+        Ok(Self{file,prefix:Vec::with_capacity(12),count:0})
+    }
+    fn append(&mut self,chunk:&[u8])->MediaResult<()>{
+        let prefix_bytes=(12-self.prefix.len()).min(chunk.len());
+        self.prefix.extend_from_slice(&chunk[..prefix_bytes]);
+        self.file.write_all(chunk).map_err(|_|"cannot write media staging file")?;
+        self.count+=chunk.len();
+        Ok(())
+    }
+    fn finish(&self)->MediaResult<()>{
+        self.file.sync_all().map_err(|_|"cannot sync media staging file")
+    }
 }
 struct JobLock { path: PathBuf, file: Option<File> }
 impl Drop for JobLock {
@@ -327,19 +368,24 @@ impl NativeMediaTransport {
         Ok(kind)
     }
     async fn execute(&self,job:&MediaJobRecord,req:MediaRequest)->MediaResult<MediaResponse>{
+        self.execute_with_stage(job,req,None).await
+    }
+    async fn execute_with_stage(&self,job:&MediaJobRecord,req:MediaRequest,mut stage:Option<&mut MediaDownloadStage>)->MediaResult<MediaResponse>{
         let kind=self.check_binding(job,&req)?;
+        if stage.is_some() && kind==ResponseKind::Json{return Err("media staging requires a result GET");}
         let request_kind=if req.method=="POST"{MediaRequestKind::Generation}else if job.state=="succeeded"{MediaRequestKind::Download}else{MediaRequestKind::Poll};
         let started=std::time::Instant::now();
-        let result=self.execute_wire(job,req,kind).await;
+        let result=self.execute_wire(job,req,kind,stage.as_deref_mut()).await;
         if let (Some(usage),Ok(now))=(&self.usage,media_now_ms()){
             let response=result.as_ref().ok();
             usage.record(MediaUsageObservation{provider_id:&job.provider_id,model:job.model.as_deref(),operation:&job.operation,
                 kind:request_kind,observed_at_ms:now,elapsed_ms:started.elapsed().as_millis().min(600_000) as u64,
-                status:response.map(|r|r.status),received_bytes:response.map_or(0,|r|r.body.len() as u64)});
+                status:response.map(|r|r.status),received_bytes:response.map_or(0,|r|
+                    if (200..300).contains(&r.status){stage.as_ref().map_or(r.body.len() as u64,|s|s.count as u64)}else{0})});
         }
         result
     }
-    async fn execute_wire(&self,_job:&MediaJobRecord,req:MediaRequest,kind:ResponseKind)->MediaResult<MediaResponse>{
+    async fn execute_wire(&self,_job:&MediaJobRecord,req:MediaRequest,kind:ResponseKind,mut stage:Option<&mut MediaDownloadStage>)->MediaResult<MediaResponse>{
         let expected=format!("{}{}",self.origin,req.path);
         let mut request=if req.method=="POST"{self.client.post(&expected)}else{self.client.get(&expected)};
         request=request.header("Cache-Control","no-store").header("Accept",match kind{ResponseKind::Json=>"application/json",ResponseKind::Image=>"image/png, image/jpeg, image/webp",ResponseKind::Video=>"video/mp4"});
@@ -363,16 +409,19 @@ impl NativeMediaTransport {
         let max=match kind{ResponseKind::Json=>JSON_LIMIT,ResponseKind::Image=>IMAGE_LIMIT,ResponseKind::Video=>VIDEO_LIMIT};
         let declared_length=response.content_length();
         if declared_length.is_some_and(|v|v>max as u64){return Err("media response too large");}
-        let mut stream=response.bytes_stream();let mut body=Vec::new();
+        let mut stream=response.bytes_stream();let mut body=Vec::new();let mut count=0usize;
         while let Some(chunk)=stream.next().await{
             let data=chunk.map_err(|_|"media response interrupted")?;
-            if body.len().saturating_add(data.len())>max{return Err("media response too large");}
-            body.extend_from_slice(&data);
+            if count.saturating_add(data.len())>max{return Err("media response too large");}
+            count+=data.len();
+            if let Some(s)=stage.as_deref_mut(){s.append(&data)?;}else{body.extend_from_slice(&data);}
         }
-        if kind!=ResponseKind::Json&&declared_length.is_some_and(|len|len!=body.len() as u64){
+        if kind!=ResponseKind::Json&&declared_length.is_some_and(|len|len!=count as u64){
             return Err("media response length mismatch");
         }
-        if !valid_signature(&mime,&body){return Err("media signature mismatch");}
+        let prefix=stage.as_ref().map_or(body.as_slice(),|s|s.prefix.as_slice());
+        if !valid_signature(&mime,prefix){return Err("media signature mismatch");}
+        if let Some(s)=stage.as_ref(){s.finish()?;}
         Ok(MediaResponse{status,content_type:Some(mime),retry_after,body})
     }
 }
@@ -666,10 +715,15 @@ const PREVIEW_MAX_FILES:usize=8;
 const PREVIEW_MAX_BYTES:u64=128*MIB as u64;
 const PREVIEW_EXTENSIONS:&[&str]=&["png","jpg","webp","mp4"];
 
+enum MediaResultBacking {
+    Disk(Mutex<File>),
+    #[cfg(test)] Memory(Vec<u8>),
+}
 pub(crate) struct MediaResultFile {
     mime:String,
     extension:&'static str,
-    bytes:Vec<u8>,
+    backing:MediaResultBacking,
+    byte_count:usize,
     job_id:String,
 }
 #[derive(Serialize)]
@@ -686,22 +740,46 @@ pub(crate) struct MediaCacheOutcome {
     pub remaining:usize,
 }
 impl MediaResultFile {
-    fn from_response(job:&MediaJobRecord,response:MediaResponse)->MediaResult<Self>{
+    fn validate_result(job:&MediaJobRecord,status:u16,mime:&str,len:usize,prefix:&[u8])->MediaResult<&'static str>{
         job.validate()?;
-        if job.state!="succeeded" || response.status!=200{return Err("complete media result unavailable");}
-        let mime=response.content_type.ok_or("missing result MIME")?;
+        if job.state!="succeeded" || status!=200{return Err("complete media result unavailable");}
         let kind=if is_video(&job.operation){ResponseKind::Video}else{ResponseKind::Image};
         let limit=if kind==ResponseKind::Video{VIDEO_LIMIT}else{IMAGE_LIMIT};
-        if response.body.is_empty()||response.body.len()>limit||!valid_mime(kind,&mime)||!valid_signature(&mime,&response.body){
+        if len==0||len>limit||!valid_mime(kind,mime)||!valid_signature(mime,prefix){
             return Err("invalid result MIME, signature or size");
         }
-        let extension=match mime.as_str(){"image/png"=>"png","image/jpeg"=>"jpg","image/webp"=>"webp","video/mp4"=>"mp4",_=>return Err("unsupported media result")};
-        Ok(Self{mime,extension,bytes:response.body,job_id:job.id.clone()})
+        Ok(match mime{"image/png"=>"png","image/jpeg"=>"jpg","image/webp"=>"webp","video/mp4"=>"mp4",_=>return Err("unsupported media result")})
+    }
+    #[cfg(test)]
+    fn from_response(job:&MediaJobRecord,response:MediaResponse)->MediaResult<Self>{
+        let mime=response.content_type.ok_or("missing result MIME")?;
+        let byte_count=response.body.len();
+        let extension=Self::validate_result(job,response.status,&mime,byte_count,&response.body)?;
+        Ok(Self{mime,extension,backing:MediaResultBacking::Memory(response.body),byte_count,job_id:job.id.clone()})
+    }
+    fn from_stage(job:&MediaJobRecord,response:MediaResponse,stage:MediaDownloadStage)->MediaResult<Self>{
+        let mime=response.content_type.ok_or("missing result MIME")?;
+        let byte_count=stage.count;
+        let extension=Self::validate_result(job,response.status,&mime,byte_count,&stage.prefix)?;
+        Ok(Self{mime,extension,backing:MediaResultBacking::Disk(Mutex::new(stage.file)),byte_count,job_id:job.id.clone()})
+    }
+    fn copy_to(&self,target:&mut File)->MediaResult<()>{
+        match &self.backing{
+            MediaResultBacking::Disk(source)=>{
+                let mut source=source.lock().map_err(|_|"media staging unavailable")?;
+                source.seek(SeekFrom::Start(0)).map_err(|_|"cannot read media staging file")?;
+                let bytes=std::io::copy(&mut (&mut *source).take(self.byte_count as u64+1),target)
+                    .map_err(|_|"cannot copy media staging file")?;
+                if bytes!=self.byte_count as u64{return Err("media staging length mismatch");}
+            }
+            #[cfg(test)] MediaResultBacking::Memory(bytes)=>target.write_all(bytes).map_err(|_|"cannot write media file")?,
+        }
+        Ok(())
     }
     pub(crate) fn extension(&self)->&'static str{self.extension}
     pub(crate) fn suggested_name(&self)->String{format!("muse-{}.{}",self.job_id,self.extension)}
     pub(crate) fn outcome(&self,action:&'static str)->MediaFileOutcome{
-        MediaFileOutcome{action,mime:self.mime.clone(),byte_count:self.bytes.len()}
+        MediaFileOutcome{action,mime:self.mime.clone(),byte_count:self.byte_count}
     }
     /// Explicitly selected local destination only. Write then atomically publish
     /// using a same-directory hard link, which never overwrites an existing file
@@ -716,7 +794,8 @@ impl MediaResultFile {
         let tmp=parent.join(format!(".muse-media-{}.part",uuid::Uuid::new_v4().simple()));
         let mut f=private_new_file(&tmp).map_err(|_|"cannot create temporary media file")?;
         let result=(||{
-            f.write_all(&self.bytes).and_then(|_|f.sync_all()).map_err(|_|"cannot write media file")?;
+            self.copy_to(&mut f)?;
+            f.sync_all().map_err(|_|"cannot write media file")?;
             drop(f);
             fs::hard_link(&tmp,target).map_err(|_|"cannot save media file: existing destination or unsupported filesystem")?;
             Ok(())
@@ -728,8 +807,14 @@ impl MediaResultFile {
 impl NativeMediaTransport {
     pub(crate) async fn download_result_file(&self,store:&MediaJobStore,id:&str)->MediaResult<MediaResultFile>{
         let job=store.load(id)?;
-        let response=self.download_job(store,id).await?;
-        MediaResultFile::from_response(&job,response)
+        if job.state!="succeeded"{return Err("media not completed");}
+        let path=job.result_path.as_deref().or(job.content_path.as_deref()).ok_or("missing result route")?;
+        let request=get_media_request(path);
+        self.check_binding(&job,&request)?;
+        let mut stage=MediaDownloadStage::new(&store.root)?;
+        if store.load(id)?!=job{return Err("invalid or stale read");}
+        let response=self.execute_with_stage(&job,request,Some(&mut stage)).await?;
+        MediaResultFile::from_stage(&job,response,stage)
     }
 }
 fn is_preview_filename(name:&str)->bool{
@@ -767,7 +852,7 @@ impl MediaPreviewCache{
         let _lock=self.lock()?;
         let entries=self.entries()?;
         let size=entries.iter().try_fold(0u64,|acc,(_,n)|acc.checked_add(*n)).ok_or("preview cache size overflow")?;
-        if entries.len()>=PREVIEW_MAX_FILES||size.saturating_add(file.bytes.len() as u64)>PREVIEW_MAX_BYTES{
+        if entries.len()>=PREVIEW_MAX_FILES||size.saturating_add(file.byte_count as u64)>PREVIEW_MAX_BYTES{
             return Err("preview cache full: clear preview cache explicitly");
         }
         let target=self.root.join(format!("preview-{}.{}",uuid::Uuid::new_v4().simple(),file.extension()));
@@ -1319,6 +1404,7 @@ mod tests {
             ("206 Partial Content",format!("Content-Type: image/png\r\nContent-Length: {}\r\nContent-Range: bytes 0-{}/{}\r\n",png.len(),png.len()-1,png.len()+100)),
             ("200 OK",format!("Content-Type: image/png\r\nContent-Length: {}\r\nContent-Range: bytes 0-{}/{}\r\n",png.len(),png.len()-1,png.len()+100)),
             ("200 OK",format!("Content-Type: image/png\r\nContent-Length: {}\r\n",png.len()+100)),
+            ("200 OK",format!("Content-Type: image/png\r\nContent-Length: {}\r\n",IMAGE_LIMIT+1)),
         ];
         for (status,headers) in cases{
             let (base,server)=fixture(status,&headers,png.clone());
@@ -1337,7 +1423,69 @@ mod tests {
             let counts=&snapshot.rows[0].download;
             assert_eq!((counts.attempts,counts.validated_2xx,counts.unconfirmed,counts.received_bytes),(1,0,1,0));
             assert_eq!(store.load(&d.id).unwrap(),done);
+            assert_eq!(fs::read_dir(dir.0.join(DOWNLOAD_STAGING_DIR)).unwrap().count(),0);
         }
+    }
+    #[tokio::test]
+    async fn large_result_is_disk_backed_reusable_and_cleaned_on_drop(){
+        // Transport-only synthetic MP4 prefix and filler, not a playable video.
+        let mut bytes=b"0000ftypisom".to_vec();bytes.resize(4*MIB,0xa5);
+        let mut wire=Vec::new();
+        for chunk in bytes.chunks(32768){
+            wire.extend_from_slice(format!("{:x}\r\n",chunk.len()).as_bytes());wire.extend_from_slice(chunk);wire.extend_from_slice(b"\r\n");
+        }
+        wire.extend_from_slice(b"0\r\n\r\n");
+        let (base,server)=fixture("200 OK","Content-Type: video/mp4\r\nTransfer-Encoding: chunked\r\n",wire);
+        let dir=Temp::new();let store=MediaJobStore::new(&dir.0).unwrap();
+        let d=draft("video.generate");store.create(&d).unwrap();
+        let sub=submitting(&d,&base);store.compare_and_set(&d,&sub).unwrap();
+        let mut done=sub.clone();done.state="succeeded".into();done.result_path=Some("/v1/media/fixture.mp4".into());
+        store.compare_and_set(&sub,&done).unwrap();
+        let usage=Arc::new(MediaUsageTracker::new(&dir.0.join("usage")));
+        let native=NativeMediaTransport::new(&d.provider_id,&base,None).unwrap().with_usage(usage.clone());
+        let file=native.download_result_file(&store,&d.id).await.unwrap();
+        assert!(matches!(&file.backing,MediaResultBacking::Disk(_)));
+        assert_eq!(file.outcome("saved").byte_count,bytes.len());
+        for name in ["first.mp4","second.mp4"]{
+            let target=dir.0.join(name);file.save_new(&target).unwrap();assert_eq!(fs::read(target).unwrap(),bytes);
+        }
+        #[cfg(unix)] assert_eq!(fs::read_dir(dir.0.join(DOWNLOAD_STAGING_DIR)).unwrap().count(),0);
+        drop(file);
+        assert_eq!(fs::read_dir(dir.0.join(DOWNLOAD_STAGING_DIR)).unwrap().count(),0);
+        assert!(server.join().unwrap().starts_with("GET /v1/media/fixture.mp4 "));
+        let snapshot=usage.snapshot();
+        let counts=&snapshot.rows[0].download;
+        assert_eq!((counts.attempts,counts.validated_2xx,counts.received_bytes),(1,1,bytes.len() as u64));
+    }
+    #[tokio::test]
+    async fn cancellation_drops_in_flight_disk_staging_without_a_partial_result(){
+        let listener=TcpListener::bind(("127.0.0.1",0)).unwrap();
+        let base=format!("http://{}",listener.local_addr().unwrap());
+        let (sent_tx,sent_rx)=tokio::sync::oneshot::channel();
+        let (release_tx,release_rx)=std::sync::mpsc::channel();
+        let server=thread::spawn(move||{
+            let (mut conn,_)=listener.accept().unwrap();
+            let request=read_request(&mut conn);
+            conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n0000ftypisom").unwrap();
+            conn.write_all(&vec![0xa5;64*1024]).unwrap();
+            sent_tx.send(()).unwrap();
+            // Wait for the client abort; never complete this response.
+            let _=release_rx.recv_timeout(Duration::from_secs(10));
+            assert!(request.starts_with("GET /v1/media/fixture.mp4 "));
+        });
+        let dir=Temp::new();let store=MediaJobStore::new(&dir.0).unwrap();
+        let d=draft("video.generate");store.create(&d).unwrap();
+        let sub=submitting(&d,&base);store.compare_and_set(&d,&sub).unwrap();
+        let mut done=sub.clone();done.state="succeeded".into();done.result_path=Some("/v1/media/fixture.mp4".into());
+        store.compare_and_set(&sub,&done).unwrap();
+        let native=NativeMediaTransport::new(&d.provider_id,&base,None).unwrap();
+        let task=tokio::spawn(async move{native.download_result_file(&store,&d.id).await});
+        tokio::time::timeout(Duration::from_secs(5),sent_rx).await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        task.abort();assert!(task.await.err().is_some_and(|e|e.is_cancelled()));
+        let _=release_tx.send(());server.join().unwrap();
+        assert_eq!(fs::read_dir(dir.0.join(DOWNLOAD_STAGING_DIR)).unwrap().count(),0);
+        assert_eq!(MediaJobStore::new(&dir.0).unwrap().load(&done.id).unwrap(),done);
     }
     #[tokio::test]
     async fn result_download_uses_only_bound_completed_job_get(){

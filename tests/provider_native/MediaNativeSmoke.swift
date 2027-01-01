@@ -196,7 +196,7 @@ private func rejectingAsync<T>(_ work: () async throws -> T) async -> Bool {
     try requireMedia(rejecting{try local.bridgePrepareSubmit(store:store,args:nativeMediaBridgeSubmit([submitArgs]))},"cannot replay approved job")
     print("PASS Swift local configured provider, strict arguments, preflight and single fixture POST")
     let resultFile=try await local.downloadResultFile(store:store,id:hostDraft.id)
-    try requireMedia(resultFile.fileExtension=="png" && resultFile.byteCount==69,"bound result downloaded")
+    try requireMedia(resultFile.isDiskBacked && resultFile.fileExtension=="png" && resultFile.byteCount==69,"disk-backed bound result downloaded")
     let saveTarget=root.appendingPathComponent("saved-result.png")
     try resultFile.saveNew(to:saveTarget)
     let saved=try Data(contentsOf:saveTarget)
@@ -219,7 +219,7 @@ private func rejectingAsync<T>(_ work: () async throws -> T) async -> Bool {
     let videoTarget=root.appendingPathComponent("saved-result.mp4")
     try videoFile.saveNew(to:videoTarget)
     let videoSaved=try Data(contentsOf:videoTarget)
-    try requireMedia(videoFile.fileExtension=="mp4" && videoFile.byteCount>100 && videoSaved==videoBytes.body,"video bytes saved")
+    try requireMedia(videoFile.isDiskBacked && videoFile.fileExtension=="mp4" && videoFile.byteCount>100 && videoSaved==videoBytes.body,"disk-backed video bytes saved")
     let previews=root.appendingPathComponent("preview-fixture",isDirectory:true)
     let cache=try NativeMediaPreviewCache(root:previews)
     let unrelated=previews.appendingPathComponent("notes.txt")
@@ -238,9 +238,9 @@ private func rejectingAsync<T>(_ work: () async throws -> T) async -> Bool {
     try requireMedia(rejecting{try nativeMediaBridgeId([["id":hostDraft.id,"path":"/tmp/result.png"]])},"renderer path refused")
     try requireMedia(rejecting{try dispatchNativeMediaMetadata(root:root,method:"mediaJobSave",args:[hostDraft.id])},"metadata router no result RPC")
     print("PASS Swift bound result GET, safe new-file save and bounded selective preview cache")
-    // All three result GETs are issued once. A syntactically valid PNG prefix
+    // All four rejected result GETs are issued once. A syntactically valid PNG prefix
     // must not cause partial or truncated wire responses to enter the 2xx ledger.
-    for name in ["partial","range","truncated"] {
+    for name in ["partial","range","truncated","oversized"] {
       let d=draft("integrity-"+name,"image.generate");try store.create(d)
       let sub=submitting(d,base);try store.compareAndSet(d,sub)
       var completed=sub;completed.state="succeeded";completed.resultPath="/v1/media/"+name+".png"
@@ -250,6 +250,27 @@ private func rejectingAsync<T>(_ work: () async throws -> T) async -> Bool {
       let unchanged=try store.load(d.id)
       try requireMedia(unchanged==completed,"download failure does not change generation state")
     }
+    // Multi-chunk transport-only MP4 fixture (padded for size, not playable).
+    let largeCount=4*1024*1024
+    let largeDraft=draft("large-result","video.generate");try store.create(largeDraft)
+    let largeSub=submitting(largeDraft,base);try store.compareAndSet(largeDraft,largeSub)
+    var largeDone=largeSub;largeDone.state="succeeded";largeDone.resultPath="/v1/media/large.mp4"
+    try store.compareAndSet(largeSub,largeDone)
+    do{
+      let largeFile=try await native.downloadResultFile(store:store,id:largeDone.id)
+      try requireMedia(largeFile.isDiskBacked && largeFile.byteCount==largeCount,"large disk-backed result")
+      for name in ["large-a.mp4","large-b.mp4"]{
+        let target=root.appendingPathComponent(name)
+        try largeFile.saveNew(to:target)
+        let data=try Data(contentsOf:target) // test only
+        try requireMedia(data.count==largeCount && data.prefix(videoSaved.count)==videoSaved && data.dropFirst(videoSaved.count).allSatisfy{$0==0xa5},"large staged result preserved exactly")
+      }
+      let visible=try FileManager.default.contentsOfDirectory(atPath:root.appendingPathComponent("download-staging").path)
+      try requireMedia(visible.isEmpty,"no named staging data while handle active")
+    }
+    let visible=try FileManager.default.contentsOfDirectory(atPath:root.appendingPathComponent("download-staging").path)
+    try requireMedia(visible.isEmpty,"no named staging data after success or failure")
+    print("PASS Swift disk-backed multi-chunk media, repeat save and unlinked staging")
     let observations=NativeMediaUsageTracker(root:usageRoot).snapshot()
     let generated=observations.rows.reduce(UInt64(0)){$0+$1.generation.attempts}
     let polled=observations.rows.reduce(UInt64(0)){$0+$1.poll.attempts}
@@ -257,8 +278,9 @@ private func rejectingAsync<T>(_ work: () async throws -> T) async -> Bool {
     let limited=observations.rows.reduce(UInt64(0)){$0+$1.generation.rateLimited+$1.poll.rateLimited+$1.download.rateLimited}
     let rejectedDownloads=observations.rows.reduce(UInt64(0)){$0+$1.download.unconfirmed}
     let acceptedDownloads=observations.rows.reduce(UInt64(0)){$0+$1.download.validated2xx}
-    try requireMedia(observations.available && generated==10 && polled==4 && downloadedCount==8 && limited==3,"exact observed request counts separated by operation")
-    try requireMedia(rejectedDownloads==3 && acceptedDownloads==5,"partial and truncated results not counted as accepted bytes")
+    let acceptedBytes=observations.rows.reduce(UInt64(0)){$0+$1.download.receivedBytes}
+    try requireMedia(observations.available && generated==10 && polled==4 && downloadedCount==10 && limited==3,"exact observed request counts separated by operation")
+    try requireMedia(rejectedDownloads==4 && acceptedDownloads==6 && acceptedBytes==UInt64(saved.count*3+videoSaved.count*2+largeCount),"only validated media contributes accepted bytes")
     try requireMedia(observations.rows.contains(where:{$0.model=="fixture"}) && observations.rows.contains(where:{$0.model==nil}),"model provenance and legacy unknown")
     let usageFile=usageRoot.appendingPathComponent("media-usage-ledger.json")
     let usageRaw=try String(contentsOf:usageFile,encoding:.utf8)

@@ -134,6 +134,11 @@ final class NativeMediaJobStore: @unchecked Sendable {
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
     self.root=root
   }
+  fileprivate func makeDownloadStage()throws->NativeMediaDownloadStage{
+    let staging=root.appendingPathComponent("download-staging",isDirectory:true)
+    _=try NativeMediaJobStore(root:staging)
+    return try NativeMediaDownloadStage(root:staging)
+  }
   private func path(_ id: String, _ suffix: String) throws -> URL {
     guard mediaId(id) else { throw MediaNativeError("invalid job identity") }
     return root.appendingPathComponent(id+suffix)
@@ -203,6 +208,49 @@ final class NativeMediaJobStore: @unchecked Sendable {
       guard try load(expected.id)==expected else { throw MediaNativeError("stale job state") }
       try write(next)
     }
+  }
+}
+
+// Open then unlink before accepting bytes. The OS reclaims the inode even on
+// process termination; all reads use the retained descriptor, never a path.
+// Single writer until finish, then locked bounded copies to new destinations.
+fileprivate final class NativeMediaDownloadStage:@unchecked Sendable {
+  private let handle:FileHandle
+  private let lock=NSLock()
+  private(set) var count=0
+  private(set) var prefix=Data()
+  init(root:URL)throws{
+    let path=root.appendingPathComponent("stage-"+UUID().uuidString+".part").path
+    let fd=path.withCString{Darwin.open($0,O_RDWR|O_CREAT|O_EXCL,mode_t(0o600))}
+    guard fd>=0 else{throw MediaNativeError("cannot create private media staging file")}
+    guard path.withCString({Darwin.unlink($0)})==0 else{
+      _=Darwin.close(fd);throw MediaNativeError("cannot unlink private media staging file")
+    }
+    handle=FileHandle(fileDescriptor:fd,closeOnDealloc:true)
+  }
+  deinit{try? handle.close()}
+  func append(_ data:Data)throws{
+    prefix.append(contentsOf:data.prefix(max(0,12-prefix.count)))
+    do{try handle.write(contentsOf:data)}
+    catch{throw MediaNativeError("cannot write media staging file")}
+    count+=data.count
+  }
+  func finish()throws{
+    do{try handle.synchronize()}catch{throw MediaNativeError("cannot sync media staging file")}
+  }
+  func copy(to target:FileHandle,expected:Int)throws{
+    lock.lock();defer{lock.unlock()}
+    do{
+      try handle.seek(toOffset:0)
+      var copied=0
+      while let chunk=try handle.read(upToCount:64*1024),!chunk.isEmpty{
+        guard copied<=expected-chunk.count else{throw MediaNativeError("media staging length mismatch")}
+        try target.write(contentsOf:chunk)
+        copied+=chunk.count
+      }
+      guard copied==expected else{throw MediaNativeError("media staging length mismatch")}
+    }catch let e as MediaNativeError{throw e}
+    catch{throw MediaNativeError("cannot copy media staging file")}
   }
 }
 
@@ -295,8 +343,9 @@ final class NativeMediaTransport: @unchecked Sendable {
     guard request.method=="GET",try store.load(job.id)==job else { throw MediaNativeError("invalid or stale read") }
     return try await execute(job,request)
   }
-  private func execute(_ job: NativeMediaJob, _ request: NativeMediaRequest) async throws -> NativeMediaResponse {
+  private func execute(_ job: NativeMediaJob, _ request: NativeMediaRequest,stage:NativeMediaDownloadStage?=nil) async throws -> NativeMediaResponse {
     let kind=try binding(job,request)
+    if stage != nil && job.state != "succeeded"{throw MediaNativeError("media staging requires a result GET")}
     let requestKind:NativeMediaRequestKind=request.method=="POST" ? .generation : job.state=="succeeded" ? .download : .poll
     let started=DispatchTime.now().uptimeNanoseconds
     var response:NativeMediaResponse?
@@ -304,12 +353,12 @@ final class NativeMediaTransport: @unchecked Sendable {
       if let usage,let now=try? nativeMediaNowMs(){
         usage.record(NativeMediaUsageObservation(providerId:job.providerId,model:job.model,operation:job.operation,
           kind:requestKind,observedAtMs:now,elapsedMs:(DispatchTime.now().uptimeNanoseconds-started)/1_000_000,
-          status:response?.status,receivedBytes:UInt64(response?.body.count ?? 0)))
+          status:response?.status,receivedBytes:UInt64(response.map{(200..<300).contains($0.status) ? (stage?.count ?? $0.body.count) : 0} ?? 0)))
       }
     }
-    let result=try await executeWire(job,request,kind);response=result;return result
+    let result=try await executeWire(job,request,kind,stage:stage);response=result;return result
   }
-  private func executeWire(_ job:NativeMediaJob,_ request:NativeMediaRequest,_ kind:NativeMediaResponseKind) async throws -> NativeMediaResponse {
+  private func executeWire(_ job:NativeMediaJob,_ request:NativeMediaRequest,_ kind:NativeMediaResponseKind,stage:NativeMediaDownloadStage?) async throws -> NativeMediaResponse {
     let expected=origin+request.path
     guard let url=URL(string:expected) else { throw MediaNativeError("invalid media URL") }
     var req=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:120)
@@ -352,18 +401,26 @@ final class NativeMediaTransport: @unchecked Sendable {
     case .video:guard mime=="video/mp4" else { throw MediaNativeError("unexpected response MIME") };limit=64*mediaMiB
     }
     guard response.expectedContentLength<=Int64(limit) else { throw MediaNativeError("media response too large") }
-    var body=Data()
+    var body=Data(),chunk=Data(),count=0
+    if stage != nil{chunk.reserveCapacity(64*1024)}
     do {
       for try await byte in stream {
-        guard body.count<limit else { throw MediaNativeError("media response too large") }
-        body.append(byte)
+        guard count<limit else { throw MediaNativeError("media response too large") }
+        count+=1
+        if let stage{
+          chunk.append(byte)
+          if chunk.count==64*1024{try Task.checkCancellation();try stage.append(chunk);chunk.removeAll(keepingCapacity:true)}
+        }else{body.append(byte)}
       }
+      try Task.checkCancellation()
+      if let stage,!chunk.isEmpty{try stage.append(chunk)}
     } catch let e as MediaNativeError { throw e }
     catch { throw MediaNativeError("media response interrupted") }
-    if isMediaResult && response.expectedContentLength>=0 && response.expectedContentLength != Int64(body.count) {
+    if isMediaResult && response.expectedContentLength>=0 && response.expectedContentLength != Int64(count) {
       throw MediaNativeError("media response length mismatch")
     }
-    guard mediaSignature(mime,body) else { throw MediaNativeError("media signature mismatch") }
+    guard mediaSignature(mime,stage?.prefix ?? body) else { throw MediaNativeError("media signature mismatch") }
+    try stage?.finish()
     return NativeMediaResponse(status:response.statusCode,contentType:mime,retryAfter:retry,body:body)
   }
 }
@@ -734,32 +791,48 @@ struct NativeMediaCacheOutcome:Codable {
   let removed:Int
   let remaining:Int
 }
+private enum NativeMediaResultBacking:Sendable{
+  case disk(NativeMediaDownloadStage)
+  case memory(Data) // isolated fixture initializer; desktop result GET uses disk
+}
 struct NativeMediaResultFile:Sendable {
   let mime:String
   let fileExtension:String
-  private let bytes:Data
+  let byteCount:Int
+  private let backing:NativeMediaResultBacking
   private let jobId:String
 
-  init(job:NativeMediaJob,response:NativeMediaResponse)throws{
+  private static func validateResult(job:NativeMediaJob,status:Int,mime:String,count:Int,prefix:Data)throws->String{
     try job.validate()
-    guard job.state=="succeeded",response.status==200,let mime=response.contentType else{throw MediaNativeError("complete media result unavailable")}
+    guard job.state=="succeeded",status==200 else{throw MediaNativeError("complete media result unavailable")}
     let isVideo=mediaVideo(job.operation)
     let allowed=isVideo ? ["video/mp4"] : ["image/png","image/jpeg","image/webp"]
     let limit=(isVideo ? 64 : 16)*mediaMiB
-    guard allowed.contains(mime),!response.body.isEmpty,response.body.count<=limit,mediaSignature(mime,response.body)
+    guard allowed.contains(mime),count>0,count<=limit,mediaSignature(mime,prefix)
     else{throw MediaNativeError("invalid result MIME, signature or size")}
     switch mime {
-    case "image/png":fileExtension="png"
-    case "image/jpeg":fileExtension="jpg"
-    case "image/webp":fileExtension="webp"
-    case "video/mp4":fileExtension="mp4"
+    case "image/png":return "png"
+    case "image/jpeg":return "jpg"
+    case "image/webp":return "webp"
+    case "video/mp4":return "mp4"
     default:throw MediaNativeError("unsupported media result")
     }
-    self.mime=mime;bytes=response.body;jobId=job.id
   }
+  init(job:NativeMediaJob,response:NativeMediaResponse)throws{
+    guard let mime=response.contentType else{throw MediaNativeError("missing result MIME")}
+    fileExtension=try Self.validateResult(job:job,status:response.status,mime:mime,count:response.body.count,prefix:response.body)
+    self.mime=mime;byteCount=response.body.count;backing = .memory(response.body);jobId=job.id
+  }
+  fileprivate init(job:NativeMediaJob,response:NativeMediaResponse,stage:NativeMediaDownloadStage)throws{
+    guard let mime=response.contentType else{throw MediaNativeError("missing result MIME")}
+    fileExtension=try Self.validateResult(job:job,status:response.status,mime:mime,count:stage.count,prefix:stage.prefix)
+    self.mime=mime;byteCount=stage.count;backing = .disk(stage);jobId=job.id
+  }
+  // Enforced in native smoke so the real desktop method cannot regress to a
+  // full in-memory body without failing the test.
+  var isDiskBacked:Bool {if case .disk=backing{return true};return false}
   var suggestedName:String {"muse-"+jobId+"."+fileExtension}
-  var byteCount:Int {bytes.count}
-  func outcome(_ action:String)->NativeMediaFileOutcome {NativeMediaFileOutcome(action:action,mime:mime,byteCount:bytes.count)}
+  func outcome(_ action:String)->NativeMediaFileOutcome {NativeMediaFileOutcome(action:action,mime:mime,byteCount:byteCount)}
   // Same-directory exclusive temp then hard-link; never overwrite and no
   // fallback to unsafe truncate/rename. The picker, not IPC, supplies target.
   func saveNew(to target:URL)throws {
@@ -772,7 +845,11 @@ struct NativeMediaResultFile:Sendable {
     defer{_=tmp.path.withCString{Darwin.unlink($0)}}
     let handle=FileHandle(fileDescriptor:fd,closeOnDealloc:true)
     do{
-      try handle.write(contentsOf:bytes);try handle.synchronize();try handle.close()
+      switch backing{
+      case .disk(let staged):try staged.copy(to:handle,expected:byteCount)
+      case .memory(let bytes):try handle.write(contentsOf:bytes)
+      }
+      try handle.synchronize();try handle.close()
     }catch{
       try? handle.close()
       throw MediaNativeError("cannot write media file")
@@ -784,8 +861,13 @@ struct NativeMediaResultFile:Sendable {
 extension NativeMediaTransport {
   func downloadResultFile(store:NativeMediaJobStore,id:String) async throws -> NativeMediaResultFile {
     let job=try store.load(id)
-    let response=try await downloadJob(store:store,id:id)
-    return try NativeMediaResultFile(job:job,response:response)
+    guard job.state=="succeeded",let path=job.resultPath ?? job.contentPath else{throw MediaNativeError("media not completed")}
+    let request=NativeMediaRequest(method:"GET",path:path)
+    _=try binding(job,request)
+    let stage=try store.makeDownloadStage()
+    guard try store.load(id)==job else{throw MediaNativeError("invalid or stale read")}
+    let response=try await execute(job,request,stage:stage)
+    return try NativeMediaResultFile(job:job,response:response,stage:stage)
   }
 }
 private func nativePreviewName(_ name:String)->Bool{

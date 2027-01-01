@@ -119,6 +119,36 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200,MP4_RESULT,{"Content-Type":"video/mp4"})
         elif self.path=="/v1/media/fixture.png":
             self.reply(200,PNG_RESULT,{"Content-Type":"image/png"})
+        elif self.path=="/v1/media/large.mp4":
+            # Transport stress fixture, not a valid playable video. The MP4
+            # prefix is genuine synthetic bytes; filler tests multi-chunk copy.
+            if self.headers.get("Accept-Encoding") != "identity":
+                self.record("invalid-encoding")
+                self.reply(400)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            def chunk(data):
+                self.wfile.write(("%x\r\n" % len(data)).encode()+data+b"\r\n")
+            chunk(MP4_RESULT[:5])
+            chunk(MP4_RESULT[5:])
+            remaining=4*1024*1024-len(MP4_RESULT)
+            while remaining:
+                size=min(32768,remaining)
+                chunk(bytes([0xa5])*size)
+                remaining-=size
+            self.wfile.write(b"0\r\n\r\n")
+            self.close_connection=True
+        elif self.path=="/v1/media/oversized.png":
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(16*1024*1024+1))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection=True
         elif self.path in ("/v1/media/partial.png", "/v1/media/range.png", "/v1/media/truncated.png"):
             # Intentionally wrong wire framing, with a valid PNG body prefix.
             if self.headers.get("Accept-Encoding") != "identity":

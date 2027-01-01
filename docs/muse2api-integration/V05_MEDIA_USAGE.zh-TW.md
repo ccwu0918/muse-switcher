@@ -16,11 +16,11 @@ Manager 專用唯讀窄方法 `mediaJobUsage()` 無參數，沒有網路行為�
 
 ## 驗證
 - Rust 單元：分離計量、重啟持久化、31 日保留與損毀檔 fail closed；既有原生 fixture 增加 generation 429、pause 及 poll 精確計數。
-- Swift isolated smoke：原創 PNG 與無聲 MP4 fixture，核對 10 個生成、4 個查詢、8 個下載（5 次接受、3 次未確認）及 3 次 429，讀回帳本、不含 fixture key/提示詞/URL，損毀後不覆蓋。
+- Swift isolated smoke：原創 PNG 與無聲 MP4 fixture，核對 10 個生成、4 個查詢、10 個下載（6 次接受、4 次未確認）及 3 次 429，讀回帳本、不含 fixture key/提示詞/URL，損毀後不覆蓋。
 - TypeScript：UTC 期間/分組/空帳本測試及 14 個窄橋接方法；Chromium 真實 DOM、模擬 IPC，驗收用量顯示、期間切換和既有 4 種生成操作。
 - 真實 API、實體 GUI、平台 ACL、正式版、帳務精確度及跨進程寫入未驗證。
 
 ## 下載傳輸完整性補強
 - 二進位下載要求 Accept-Encoding: identity，拒絕成功狀態中的 206、其他非 200 2xx、含 Content-Range 的 200、串流錯誤及可觀測的長度不符。非 2xx 行為和 POST/poll 路徑不變，不自動重送、不改動已成功的生成工作。
 - Rust 與 Swift fixture 分別回傳 206、200 + Content-Range、宣告較長 Content-Length 後提早關閉；每個 fixture 恰好一次 GET，記錄為未確認、0 個接受 bytes。
-- 不宣稱檔案可播放或解碼完整；沒有供應商 checksum 時無法排除內容語意損毀或正常長度但不完整的檔案。未提供 Range、續傳或解碼驗證。現行結果仍在原生記憶體中以圖片 16 MiB／影片 64 MiB 上限收集，尚未改成磁碟串流。
+- 不宣稱檔案可播放或解碼完整；沒有供應商 checksum 時無法排除內容語意損毀或正常長度但不完整的檔案。未提供 Range、續傳或解碼驗證。桌面另存／預覽路徑已改用原生私有磁碟 staging，仍保留圖片 16 MiB／影片 64 MiB 上限；隔離測試的低層 read/downloadJob 仍可傳回有上限的記憶體資料。
