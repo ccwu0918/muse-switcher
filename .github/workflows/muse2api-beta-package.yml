@@ -54,7 +54,7 @@ jobs:
           npm run audit:gate
           npm run typecheck
           npm test
-          node --test scripts/muse2api-test-package.test.mjs
+          node --test scripts/muse2api-test-package.test.mjs scripts/muse2api-test-package-nsis.test.mjs
           npm run build:ui
           npm run build:mobile
           node scripts/muse2api-test-package.mjs check-ui dist-renderer dist-mobile
@@ -124,11 +124,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "NSIS extraction failed" }
             node scripts/muse2api-test-package.mjs check-mobile dist-mobile $work
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $binary = Get-Item -LiteralPath "windows/src-tauri/target/release/muse-switcher.exe"
-            $expected = (Get-FileHash -LiteralPath $binary.FullName -Algorithm SHA256).Hash
-            $matches = @(Get-ChildItem -LiteralPath $work -File -Recurse -Filter "*.exe" |
-              Where-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash -eq $expected })
-            if ($matches.Count -ne 1) { throw "Could not verify exactly one packaged app binary" }
+            # Tauri restores the unpatched binary after bundling; verify the exact expected NSIS bytes.
+            node scripts/muse2api-test-package-nsis.mjs windows/src-tauri/target/release/muse-switcher.exe $work
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             node scripts/muse2api-test-package.mjs collect windows x64 dist-muse2api-beta $installer
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
