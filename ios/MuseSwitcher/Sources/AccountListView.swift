@@ -50,6 +50,8 @@ struct AccountListView: View {
                         }.tint(.orange)
                     }
             }
+            // Long-press a row and drag to reorder (off while filtering: the list is partial).
+            .onMove(perform: search.trimmingCharacters(in: .whitespaces).isEmpty ? { store.moveAccounts(from: $0, to: $1) } : nil)
         }
         .searchable(text: $search, prompt: "篩選帳號／電子郵件／標籤")
         .navigationTitle("Muse 帳號")

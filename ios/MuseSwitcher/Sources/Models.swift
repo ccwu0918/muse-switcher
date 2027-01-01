@@ -327,11 +327,15 @@ struct AppSettings: Codable, Equatable {
     var zhTWMigrated: Bool = false
     /// Muse page theme: "system" | "light" | "dark" (same values as the Android app).
     var darkMode: String = "system"
+    /// Set after the user first drags an account: from then on the list follows the order of
+    /// `accounts` (pinned first) instead of creation time.
+    var accountOrderManual: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case maxWarmWebViews, desktopUserAgent, notificationsEnabled, quickPrompts, webDav
         case autoApproveEnabled, autoApprovePreferAlways, autoApproveAllTools
         case patrolIntervalMinutes, backgroundPatrol, zhTWMigrated, darkMode
+        case accountOrderManual
     }
 
     init() {}
@@ -351,6 +355,7 @@ struct AppSettings: Codable, Equatable {
         zhTWMigrated = c.value(.zhTWMigrated, false)
         let mode: String = c.value(.darkMode, "system")
         darkMode = ["system", "light", "dark"].contains(mode) ? mode : "system"
+        accountOrderManual = c.value(.accountOrderManual, false)
     }
 }
 

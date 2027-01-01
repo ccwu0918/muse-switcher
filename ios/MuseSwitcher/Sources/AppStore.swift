@@ -99,11 +99,35 @@ final class AppStore: ObservableObject {
 
     var accounts: [AccountRecord] { state.accounts }
 
+    /// Display order: pinned accounts first. Until the user drags an account the rest follows
+    /// creation time; afterwards it follows the order of `state.accounts` (the manual order).
     var sortedAccounts: [AccountRecord] {
-        state.accounts.sorted { a, b in
-            if a.pinned != b.pinned { return a.pinned }
-            return a.createdAtMs < b.createdAtMs
+        Self.displayOrder(state.accounts, manual: state.settings.accountOrderManual)
+    }
+
+    static func displayOrder(_ accounts: [AccountRecord], manual: Bool) -> [AccountRecord] {
+        if manual {
+            return accounts.filter(\.pinned) + accounts.filter { !$0.pinned }
         }
+        return accounts.enumerated().sorted { x, y in
+            let a = x.element, b = y.element
+            if a.pinned != b.pinned { return a.pinned }
+            if a.createdAtMs != b.createdAtMs { return a.createdAtMs < b.createdAtMs }
+            return x.offset < y.offset
+        }.map(\.element)
+    }
+
+    /// Long-press drag in the account list. `source` / `destination` are offsets in the displayed
+    /// (unfiltered) list. Pinned accounts stay above unpinned ones, so a row dragged across that
+    /// boundary settles at the nearest end of its own group.
+    func moveAccounts(from source: IndexSet, to destination: Int) {
+        var ordered = sortedAccounts
+        ordered.move(fromOffsets: source, toOffset: destination)
+        let newOrder = ordered.filter(\.pinned) + ordered.filter { !$0.pinned }
+        guard newOrder.map(\.id) != sortedAccounts.map(\.id) || !state.settings.accountOrderManual else { return }
+        state.accounts = newOrder
+        state.settings.accountOrderManual = true
+        save()
     }
 
     var activeAccount: AccountRecord? {
