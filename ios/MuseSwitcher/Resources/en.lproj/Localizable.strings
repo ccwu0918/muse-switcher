@@ -307,3 +307,5 @@
 "正在停止巡檢…" = "Stopping the check…";
 "知道了" = "Got it";
 "重新載入目前的 Muse 網頁。" = "Reloads the current Muse page.";
+"「%@」%@" = "“%@” %@";
+"所有帳號都試過了：%@" = "Every account was tried: %@";

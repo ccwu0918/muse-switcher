@@ -123,6 +123,33 @@ final class WebViewPool: NSObject, ObservableObject {
         webView(for: account, load: true)
     }
 
+    /// A web page that is not on screen has no size and is not in a window, so Muse's
+    /// input box and send button measure 0×0 and the batch and patrol can't find them.
+    /// Pages used in the background are parked, full size, behind the app's own views.
+    private var parkingView: UIView?
+
+    func parkIfDetached(_ accountId: String) {
+        guard let wv = views[accountId], wv.window == nil || wv.bounds.width < 10 else { return }
+        guard let window = UIApplication.shared.connectedScenes
+            .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return }
+        let park: UIView
+        if let p = parkingView, p.window === window {
+            park = p
+        } else {
+            park = UIView(frame: window.bounds)
+            park.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            park.isUserInteractionEnabled = false
+            park.accessibilityElementsHidden = true
+            window.insertSubview(park, at: 0)
+            parkingView = park
+        }
+        wv.removeFromSuperview()
+        wv.translatesAutoresizingMaskIntoConstraints = true
+        wv.frame = park.bounds
+        wv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        park.addSubview(wv)
+    }
+
     func webView(for account: AccountRecord, load: Bool) -> WKWebView {
         if let wv = views[account.id] {
             touch(account.id)

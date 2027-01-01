@@ -17,6 +17,8 @@ final class BatchRunner: ObservableObject {
     /// Earliest time each account may take another job (cooldown or usage limit).
     private var availableAtMs: [String: Int64] = [:]
     private var tried: [String: Set<String>] = [:]
+    /// Why each account gave up on a job, shown when no account is left.
+    private var reasons: [String: [String]] = [:]
 
     private var config: BatchConfig { store?.state.batchConfig ?? BatchConfig() }
 
@@ -66,6 +68,7 @@ final class BatchRunner: ObservableObject {
             }
         }
         tried[jobId] = nil
+        reasons[jobId] = nil
         store?.show(String(localized: "已更新工作內容"))
     }
 
@@ -93,6 +96,7 @@ final class BatchRunner: ObservableObject {
             }
         }
         tried.removeAll()
+        reasons.removeAll()
     }
 
     func delete(_ jobId: String) {
@@ -242,7 +246,11 @@ final class BatchRunner: ObservableObject {
             if let alias = job.pinnedAlias {
                 reason = job.error ?? String(localized: "「\(alias)」無法執行（已登出或額度低於門檻）")
             } else {
-                reason = String(localized: "沒有可用的帳號（都已登出、額度低於門檻或都試過了）")
+                if let tries = reasons[job.id], !tries.isEmpty {
+                    reason = String(localized: "所有帳號都試過了：\(tries.joined(separator: String(localized: "；")))")
+                } else {
+                    reason = String(localized: "沒有可用的帳號（都已登出、額度低於門檻或都試過了）")
+                }
             }
             setJob(job.id) {
                 $0.status = .failed
@@ -290,6 +298,7 @@ final class BatchRunner: ObservableObject {
         case .retryElsewhere(let why, let cd):
             availableAtMs[account.id] = nowMs() + max(cooldown, cd)
             tried[jobId, default: []].insert(account.id)
+            reasons[jobId, default: []].append(String(localized: "「\(account.alias)」\(why)"))
             setJob(jobId) {
                 $0.status = .pending
                 $0.error = pinned ? String(localized: "「\(account.alias)」：\(why)") : String(localized: "「\(account.alias)」：\(why)，改派其他帳號")
@@ -305,6 +314,7 @@ final class BatchRunner: ObservableObject {
         let pool = store.pool
         let id = account.id
         _ = pool.webView(for: account, load: false)
+        pool.parkIfDetached(id)
         if config.newChatPerJob || !pool.isPageReady(id) {
             pool.loadHome(account)
             try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -316,6 +326,7 @@ final class BatchRunner: ObservableObject {
             return .retryElsewhere(String(localized: "頁面載入逾時或找不到輸入欄位"), cooldownMs: 5 * 60_000)
         }
         if Task.isCancelled { return .failed(String(localized: "已取消")) }
+        pool.parkIfDetached(id)
         let baseline = (await pool.call(id, "__museIosMessageCount") as? Int) ?? 0
         // A usage-limit notice already on the page (for example "weekly quota used up"
         // while Muse keeps replying from the backup quota) is not a reason to give up.
@@ -339,6 +350,7 @@ final class BatchRunner: ObservableObject {
         while Date().timeIntervalSince(startedAt) < timeout {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             if Task.isCancelled || !isRunning { return .failed(String(localized: "已停止")) }
+            pool.parkIfDetached(id)  // the user may have switched away from this account
             if !limitShownBefore && !sawWorking,
                (await pool.call(id, "__museIosLimitHit") as? Bool) == true,
                (await pool.call(id, "__museIosIsGenerating") as? Bool) != true {

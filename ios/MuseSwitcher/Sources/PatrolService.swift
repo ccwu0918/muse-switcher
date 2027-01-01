@@ -146,6 +146,7 @@ final class PatrolService: ObservableObject {
             let existed = store.pool.hasView(acc.id)
             store.pool.retain(acc.id)
             let wv = store.pool.webView(for: acc, load: true)
+            store.pool.parkIfDetached(acc.id)
             if existed, store.pool.isPageReady(acc.id), reason != .background {
                 // Page already open: just ask for fresh quota.
             } else if existed, !wv.isLoading {
