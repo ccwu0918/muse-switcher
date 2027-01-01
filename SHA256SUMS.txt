@@ -2,3 +2,4 @@
 2e09e19f186425c0afbec94e5d97e4b2b603f635df5eafe24b1e8d45b0c22747  MuseSwitcher-zh-TW-1.9.13-build6-unsigned.ipa
 fcd69f25ce5ed58bf115a4399670a6e77745891991214c8495323cd837269ce1  MuseSwitcher-zh-TW-1.9.14-build7-unsigned.ipa
 cf306f7353da2b86348bd4e3f1cf611a67754514b9315ffea907174317b04a48  MuseSwitcher-zh-TW-1.9.14-build8-unsigned.ipa
+63fcda6f54ef08b67146bdfe9f9f855726e0c285f6cb809a259685b8c7faaaa0  MuseSwitcher-zh-TW-1.9.14-build9-unsigned.ipa

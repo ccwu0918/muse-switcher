@@ -1,6 +1,25 @@
 # Muse Switcher iOS 繁中版下載
 
-## 1.9.14（build 8）— 最新
+## 1.9.14（build 9）— 最新
+
+下載：[MuseSwitcher-zh-TW-1.9.14-build9-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build9-unsigned.ipa)
+
+SHA-256：`63fcda6f54ef08b67146bdfe9f9f855726e0c285f6cb809a259685b8c7faaaa0`
+
+更新：
+
+- **批次產線修正**：不在畫面上的帳號原本找不到 Muse 的輸入欄位，訊息沒有送出；現在背景使用的網頁會以全螢幕大小停放在 App 畫面後方再操作。所有帳號都失敗時，會列出每個帳號各自的失敗原因
+- **加入方式**：預設「整段一筆」，帶空行的長提示詞不會被拆開；新增「每個帳號各做一次」，讓多個帳號同時做同一件事
+- **可修改工作**：點佇列中的工作即可修改提示詞，已完成或失敗的會重新排入
+- 週額度用完但有備用額度的帳號仍會派工；失敗時改派下一個帳號；執行中的工作顯示轉動圈與已執行時間；完成時跳出通知並震動
+- **介面**：帳號清單下方改成三個帶文字的按鈕（最多額度／巡檢／批次產線），巡檢中可按「停止巡檢」；第一次開啟顯示使用說明（右上角 ? 可再看）；帳號頁右上角合併成「功能」選單
+- **多國語言**：繁體中文、简体中文、English，預設跟隨 iPhone 語言，可在「設定 › 語言 / Language」切換
+
+建置：ios 分支 commit 67a72e4，[GitHub Actions 紀錄](https://github.com/ccwu0918/muse-switcher/actions/runs/53180200720)。用同一個 Apple ID 覆蓋安裝可保留資料。
+
+---
+
+## 1.9.14（build 8）
 
 下載：[MuseSwitcher-zh-TW-1.9.14-build8-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build8-unsigned.ipa)
 
