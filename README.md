@@ -1,6 +1,27 @@
 # Muse Switcher iOS 繁中版下載
 
-## 1.9.14（build 16）— 最新
+## 1.9.14（build 17）— 最新
+
+下載：[MuseSwitcher-zh-TW-1.9.14-build17-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build17-unsigned.ipa)
+
+SHA-256：`6cff512c37b90ec9415e94a3a80c13e240c2fa96bcd1fdbb08a4dbdabcb25373`
+
+SideStore／AltStore 來源：`https://raw.githubusercontent.com/ccwu0918/muse-switcher/ios-builds/source.json`
+
+更新：
+
+- **修正批次工作誤判為完成**：確認提示詞真的出現在對話中才算送出；Muse 顯示「未確認送達／發生錯誤」判定失敗；「熱身中／連結中」時先等待；必須在提示詞之後有實際回覆且穩定 5 秒才算完成
+- 出現「必須完成核可／允許一次」時標為「等待核准」並通知
+- 回覆去掉「傳送訊息」「Muse」「連結中……」等介面文字，合併多餘空行
+- 修正回到 App 後同時執行的數量超過設定
+- 匯出結果存成 Muse-batch-YYYYMMDD-HHmm.md 再分享，並同時複製到剪貼簿（可直接貼到 LINE）
+- 介面用語「產線」改為「任務」
+
+建置：ios 分支 commit dcc123c，[GitHub Actions 紀錄](https://github.com/ccwu0918/muse-switcher/actions/runs/53276396111)。用同一個 Apple ID 覆蓋安裝可保留資料。
+
+---
+
+## 1.9.14（build 16）
 
 下載：[MuseSwitcher-zh-TW-1.9.14-build16-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build16-unsigned.ipa)
 

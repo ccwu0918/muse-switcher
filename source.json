@@ -18,6 +18,17 @@
    "versions": [
     {
      "version": "1.9.14",
+     "buildVersion": "17",
+     "marketingVersion": "1.9.14 (17)",
+     "date": "2027-01-02T17:45:00+08:00",
+     "localizedDescription": "修正批次工作誤判為完成（確認送達、偵測發生錯誤／熱身中／需要核准，必須有實際回覆才算完成）；回覆去掉介面文字與多餘空行；修正回到 App 後同時執行數量超過設定；匯出成帶日期的 .md 並複製到剪貼簿；「產線」改為「任務」。",
+     "downloadURL": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build17-unsigned.ipa",
+     "size": 1651163,
+     "sha256": "6cff512c37b90ec9415e94a3a80c13e240c2fa96bcd1fdbb08a4dbdabcb25373",
+     "minOSVersion": "17.0"
+    },
+    {
+     "version": "1.9.14",
      "buildVersion": "16",
      "marketingVersion": "1.9.14 (16)",
      "date": "2027-01-02T14:45:00+08:00",
