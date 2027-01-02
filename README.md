@@ -1,6 +1,23 @@
 # Muse Switcher iOS 繁中版下載
 
-## 1.9.14（build 17）— 最新
+## 1.9.14（build 18）— 最新
+
+下載：[MuseSwitcher-zh-TW-1.9.14-build18-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build18-unsigned.ipa)
+
+SHA-256：`6179fa0161f2dc0e61a28203ef25da188489d09dff36f023011dfd0ad24b9d06`
+
+SideStore／AltStore 來源：`https://raw.githubusercontent.com/ccwu0918/muse-switcher/ios-builds/source.json`
+
+更新：
+
+- 重置日期固定顯示為 yyyy/MM/dd，月與日補足兩位數（例如 2027/01/07）
+- 按「下載 build N」時同時複製 IPA 下載連結，並在設定頁顯示連結與「再次複製連結」
+
+建置：ios 分支 commit b2f68b2，[GitHub Actions 紀錄](https://github.com/ccwu0918/muse-switcher/actions/runs/53278499392)。用同一個 Apple ID 覆蓋安裝可保留資料。
+
+---
+
+## 1.9.14（build 17）
 
 下載：[MuseSwitcher-zh-TW-1.9.14-build17-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build17-unsigned.ipa)
 
