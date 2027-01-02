@@ -1,0 +1,160 @@
+name: MUSE2API Linux GTK3 dialog smoke
+on:
+  push:
+    branches: [integration/muse2api-media-dev]
+    paths:
+      - ".github/workflows/muse2api-linux-gtk-smoke.yml"
+      - "windows/src-tauri/Cargo.toml"
+permissions:
+  contents: read
+jobs:
+  gtk-dialog:
+    if: github.repository == 'ccwu0918/muse-switcher' && github.ref == 'refs/heads/integration/muse2api-media-dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+      - name: Build required Tauri resources
+        run: |
+          npm ci
+          npm run build:ui
+          npm run build:mobile
+      - name: Install GTK and isolated virtual desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev xvfb xauth dbus-x11 at-spi2-core python3-pyatspi
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri
+      - name: Validate dependency and build temporary native dialog harness
+        working-directory: windows/src-tauri
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo tree --target x86_64-unknown-linux-gnu -e features -i rfd | tee "$RUNNER_TEMP/rfd-features.txt"
+          grep -F 'rfd feature "gtk3"' "$RUNNER_TEMP/rfd-features.txt"
+          if grep -F 'rfd feature "xdg-portal"' "$RUNNER_TEMP/rfd-features.txt"; then
+            echo "Unexpected portal backend"; exit 1
+          fi
+          mkdir -p examples
+          test ! -e examples/gtk_dialog_ci_smoke.rs
+          cat > examples/gtk_dialog_ci_smoke.rs <<'RS'
+          use rfd::{AsyncFileDialog, AsyncMessageDialog, MessageButtons, MessageDialogResult, MessageLevel};
+          use std::{io::Write, path::PathBuf};
+          async fn decision(title: &str) -> MessageDialogResult {
+              AsyncMessageDialog::new()
+                  .set_title(title)
+                  .set_description("Synthetic native dialog test; no provider or network request")
+                  .set_level(MessageLevel::Warning)
+                  .set_buttons(MessageButtons::YesNo)
+                  .show().await
+          }
+          #[tokio::main]
+          async fn main() {
+              let dir = PathBuf::from(std::env::args_os().nth(1).expect("fixture directory"));
+              assert_eq!(decision("GTK smoke: reject").await, MessageDialogResult::No);
+              println!("PASS explicit No");
+              assert_eq!(decision("GTK smoke: approve").await, MessageDialogResult::Yes);
+              println!("PASS explicit Yes");
+              let cancel = AsyncFileDialog::new().set_title("GTK smoke: cancel save")
+                  .set_directory(&dir).set_file_name("cancelled.png").add_filter("Media", &["png"])
+                  .save_file().await;
+              assert!(cancel.is_none());
+              assert!(!dir.join("cancelled.png").exists());
+              println!("PASS save cancellation");
+              let selected = AsyncFileDialog::new().set_title("GTK smoke: save")
+                  .set_directory(&dir).set_file_name("fixture.png").add_filter("Media", &["png"])
+                  .save_file().await.expect("save path");
+              assert_eq!(selected.path(), dir.join("fixture.png"));
+              std::fs::OpenOptions::new().write(true).create_new(true)
+                  .open(selected.path()).expect("new file only").write_all(b"synthetic-dialog-fixture").unwrap();
+              println!("PASS save selected path and exclusive create");
+          }
+          RS
+          cargo build --example gtk_dialog_ci_smoke
+          ldd target/debug/examples/gtk_dialog_ci_smoke | tee "$RUNNER_TEMP/gtk-dialog-ldd.txt"
+          grep -F 'libgtk-3.so' "$RUNNER_TEMP/gtk-dialog-ldd.txt"
+      - name: Interact with real native dialogs (AT-SPI, no Zenity)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/gtk-smoke.py" <<'PY'
+          import os, pathlib, subprocess, sys, tempfile, time
+          import pyatspi
+          binary = pathlib.Path(sys.argv[1]).resolve(strict=True)
+          def walk(root):
+              pending = [root]
+              seen = 0
+              while pending and seen < 20000:
+                  node = pending.pop()
+                  seen += 1
+                  yield node
+                  try:
+                      pending.extend(node[i] for i in range(node.childCount))
+                  except Exception:
+                      pass
+          def norm(s):
+              return s.replace("_", "").replace("&", "").strip().casefold()
+          def press(title, label, proc):
+              deadline = time.monotonic() + 30
+              while time.monotonic() < deadline:
+                  if proc.poll() is not None:
+                      raise RuntimeError(f"native harness exited before {title}: {proc.returncode}")
+                  try:
+                      desktop = pyatspi.Registry.getDesktop(0)
+                      for window in walk(desktop):
+                          if window.name != title:
+                              continue
+                          for button in walk(window):
+                              if norm(button.name or "") == norm(label) and button.getRole() == pyatspi.ROLE_PUSH_BUTTON:
+                                  if button.getState().contains(pyatspi.STATE_SHOWING) and button.queryAction().doAction(0):
+                                      print(f"Pressed native {label} in {title}", flush=True)
+                                      return
+                  except Exception:
+                      pass
+                  time.sleep(0.25)
+              raise TimeoutError(f"native dialog/button not observed: {title}/{label}")
+          with tempfile.TemporaryDirectory(prefix="gtk-smoke-") as raw:
+              temp = pathlib.Path(raw)
+              empty_path = temp / "empty-path"
+              empty_path.mkdir()
+              fixture = temp / "fixture"
+              fixture.mkdir()
+              env = dict(os.environ, PATH=str(empty_path), NO_AT_BRIDGE="0", LANG="C.UTF-8", LC_ALL="C.UTF-8")
+              log = pathlib.Path(os.environ["RUNNER_TEMP"]) / "gtk-dialog.log"
+              with log.open("w+") as output:
+                  proc = subprocess.Popen([str(binary), str(fixture)], env=env, stdout=output, stderr=subprocess.STDOUT)
+                  try:
+                      for title, button in [("GTK smoke: reject", "No"), ("GTK smoke: approve", "Yes"), ("GTK smoke: cancel save", "Cancel"), ("GTK smoke: save", "Save")]:
+                          press(title, button, proc)
+                      assert proc.wait(timeout=30) == 0
+                      assert (fixture / "fixture.png").read_bytes() == b"synthetic-dialog-fixture"
+                      assert not (fixture / "cancelled.png").exists()
+                  finally:
+                      if proc.poll() is None:
+                          proc.kill()
+                          proc.wait(timeout=10)
+                      output.seek(0)
+                      print(output.read(), flush=True)
+              print("PASS actual GTK3 No, Yes, cancelled save, exclusive fixture save; PATH excludes Zenity")
+          PY
+          export NO_AT_BRIDGE=0 GTK_A11Y=1
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" /usr/bin/python3 "$RUNNER_TEMP/gtk-smoke.py" "$PWD/windows/src-tauri/target/debug/examples/gtk_dialog_ci_smoke"
+      - name: Upload synthetic dialog evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gtk-dialog-smoke-evidence-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/rfd-features.txt
+            ${{ runner.temp }}/gtk-dialog-ldd.txt
+            ${{ runner.temp }}/gtk-dialog.log
+          if-no-files-found: warn
+          retention-days: 14
