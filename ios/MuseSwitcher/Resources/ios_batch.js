@@ -108,6 +108,36 @@
     return "";
   };
 
+  function squash(s) {
+    return String(s || "").replace(/\s+/g, "").slice(0, 4000);
+  }
+
+  /** True when the page already shows this prompt (compared without whitespace), so a
+   * paused job is not sent twice. Looks at the first 80 characters of the prompt. */
+  window.__museIosPageHasPrompt = function (prompt) {
+    try {
+      const needle = squash(prompt).slice(0, 80);
+      if (needle.length < 4) return false;
+      const body = document.body ? (document.body.innerText || document.body.textContent || "") : "";
+      return String(body).replace(/\s+/g, "").indexOf(needle) >= 0;
+    } catch (_) {
+      return false;
+    }
+  };
+
+  /** True when the last message on the page is this prompt itself (no reply after it yet). */
+  window.__museIosLastIsPrompt = function (prompt) {
+    try {
+      const needle = squash(prompt).slice(0, 80);
+      const sels = ['[data-message-author-role]', '[data-testid*="message" i]', 'article'];
+      for (const s of sels) {
+        const els = Array.from(document.querySelectorAll(s)).filter((el) => (el.innerText || el.textContent || "").trim());
+        if (els.length) return squash(els[els.length - 1].innerText || els[els.length - 1].textContent).indexOf(needle) >= 0;
+      }
+    } catch (_) {}
+    return false;
+  };
+
   /** True when the end of the page says the account hit a usage limit. */
   window.__museIosLimitHit = function () {
     try {

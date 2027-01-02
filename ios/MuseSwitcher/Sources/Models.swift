@@ -433,6 +433,10 @@ struct BatchJob: Codable, Identifiable, Equatable {
     /// Set for "each account once" jobs: only this account may run the job.
     var pinnedAccountId: String?
     var pinnedAlias: String?
+    /// Set once the prompt was sent on `accountId`. A paused job with this set is not sent
+    /// again: the runner reopens `conversationURL`, finds the prompt and keeps watching.
+    var submittedAtMs: Int64?
+    var conversationURL: String?
     var createdAtMs: Int64 = nowMs()
     var startedAtMs: Int64?
     var finishedAtMs: Int64?
@@ -441,7 +445,7 @@ struct BatchJob: Codable, Identifiable, Equatable {
 
     var statusText: String {
         switch status {
-        case .pending: return String(localized: "等待中")
+        case .pending: return submittedAtMs != nil ? String(localized: "已送出，待接續確認") : String(localized: "等待中")
         case .running: return String(localized: "執行中")
         case .waitingApproval: return String(localized: "等待核准")
         case .done: return String(localized: "完成")

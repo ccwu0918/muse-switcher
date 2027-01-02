@@ -13,13 +13,17 @@ final class AppStore: ObservableObject {
     let pool = WebViewPool()
     let batch = BatchRunner()
     let patrol = PatrolService()
+    /// True only when the app is really in the background (not for a screenshot or Control Center).
+    var appInBackground = false {
+        didSet { if appInBackground != oldValue { batch.backgroundChanged(appInBackground) } }
+    }
+
     var appIsActive = true {
         didSet {
             if appIsActive && !oldValue, let id = state.activeAccountId {
                 pool.probeQuota(accountId: id, force: true)
             }
             if appIsActive != oldValue {
-                batch.appActiveChanged(appIsActive)
                 patrol.appActiveChanged(appIsActive)
             }
         }

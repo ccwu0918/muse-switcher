@@ -309,3 +309,8 @@
 "重新載入目前的 Muse 網頁。" = "Reloads the current Muse page.";
 "「%@」%@" = "“%@” %@";
 "所有帳號都試過了：%@" = "Every account was tried: %@";
+"App 在背景，產線已暫停；回到 App 會自動繼續，已送出的工作不會重送。" = "The app is in the background, so the batch paused. It continues by itself when you return; prompts already sent won't be sent again.";
+"已回到 App，批次產線自動繼續；已送出的工作只會接續確認，不會重送" = "Back in the app: the batch continues. Prompts already sent are only checked, not sent again";
+"已送出，但重新開啟對話時頁面逾時；未重送，請到帳號內查看" = "Sent, but the page timed out when reopening the chat. Not sent again; check it in the account";
+"已送出，待接續確認" = "Sent, waiting to check";
+"提示詞已送出，但沒有偵測到回覆；未重送，請到帳號內查看" = "The prompt was sent but no reply was detected. Not sent again; check it in the account";

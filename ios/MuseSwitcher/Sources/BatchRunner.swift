@@ -56,6 +56,15 @@ final class BatchRunner: ObservableObject {
         guard !trimmed.isEmpty, jobTasks[jobId] == nil else { return }
         setJob(jobId) { job in
             guard job.status != .running && job.status != .waitingApproval else { return }
+            if job.prompt != trimmed && job.status == .pending && job.submittedAtMs != nil {
+                // A changed prompt is a new request: send it again instead of watching the old one.
+                job.accountId = nil
+                job.accountAlias = nil
+            }
+            if job.prompt != trimmed {
+                job.submittedAtMs = nil
+                job.conversationURL = nil
+            }
             job.prompt = trimmed
             if job.status == .done || job.status == .failed {
                 job.status = .pending
@@ -93,6 +102,8 @@ final class BatchRunner: ObservableObject {
                 st.batchJobs[i].error = nil
                 st.batchJobs[i].accountId = nil
                 st.batchJobs[i].accountAlias = nil
+                st.batchJobs[i].submittedAtMs = nil
+                st.batchJobs[i].conversationURL = nil
             }
         }
         tried.removeAll()
@@ -129,13 +140,19 @@ final class BatchRunner: ObservableObject {
             store.show(String(localized: "佇列裡沒有等待中的工作"))
             return
         }
-        // Jobs left "running" by an earlier session go back to the queue.
+        // Jobs left "running" by an earlier session go back to the queue. One whose prompt
+        // was already sent stays on its account and is watched, not sent again.
         store.mutate { st in
             for i in st.batchJobs.indices where st.batchJobs[i].status == .running || st.batchJobs[i].status == .waitingApproval {
                 st.batchJobs[i].status = .pending
+                if st.batchJobs[i].submittedAtMs == nil {
+                    st.batchJobs[i].accountId = nil
+                    st.batchJobs[i].accountAlias = nil
+                }
             }
         }
         store.requestNotificationPermissionIfNeeded()
+        pausedByBackground = false
         isRunning = true
         UIApplication.shared.isIdleTimerDisabled = true
         statusLine = String(localized: "產線執行中")
@@ -154,17 +171,66 @@ final class BatchRunner: ObservableObject {
         store?.mutate { st in
             for i in st.batchJobs.indices where st.batchJobs[i].status == .running || st.batchJobs[i].status == .waitingApproval {
                 st.batchJobs[i].status = .pending
+                if st.batchJobs[i].submittedAtMs == nil {
+                    st.batchJobs[i].accountId = nil
+                    st.batchJobs[i].accountAlias = nil
+                }
             }
         }
         UIApplication.shared.isIdleTimerDisabled = false
         statusLine = String(localized: "已停止")
     }
 
-    /// iOS pauses web pages in the background, so the pipeline stops when the app leaves the foreground.
-    func appActiveChanged(_ active: Bool) {
-        if !active && isRunning {
+    // MARK: - Background
+
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var pauseTask: Task<Void, Never>?
+    private var pausedByBackground = false
+
+    /// A screenshot, Control Center or a notification only makes the app inactive; the
+    /// batch keeps going. When the app really goes to the background, iOS soon suspends
+    /// web pages, so the batch pauses after a short grace period (cancelled if you come
+    /// back in time) and resumes by itself when you return. Jobs already sent are watched
+    /// on their accounts, not sent again.
+    func backgroundChanged(_ inBackground: Bool) {
+        if inBackground {
+            guard isRunning, pauseTask == nil else { return }
+            backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "MuseBatch") { [weak self] in
+                Task { @MainActor in self?.pauseForBackground() }
+            }
+            pauseTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                guard !Task.isCancelled else { return }
+                self?.pauseForBackground()
+            }
+        } else {
+            pauseTask?.cancel()
+            pauseTask = nil
+            endBackgroundTask()
+            if pausedByBackground {
+                pausedByBackground = false
+                start()
+                if isRunning { store?.show(String(localized: "已回到 App，批次產線自動繼續；已送出的工作只會接續確認，不會重送")) }
+            }
+        }
+    }
+
+    private func pauseForBackground() {
+        pauseTask?.cancel()
+        pauseTask = nil
+        if isRunning {
             stop()
-            store?.notify(title: String(localized: "批次產線已暫停"), body: String(localized: "App 進入背景，產線已停止；回到 App 後按「開始」即可繼續。"))
+            pausedByBackground = true
+            store?.notify(title: String(localized: "批次產線已暫停"),
+                          body: String(localized: "App 在背景，產線已暫停；回到 App 會自動繼續，已送出的工作不會重送。"))
+        }
+        endBackgroundTask()
+    }
+
+    private func endBackgroundTask() {
+        if backgroundTask != .invalid {
+            UIApplication.shared.endBackgroundTask(backgroundTask)
+            backgroundTask = .invalid
         }
     }
 
@@ -210,10 +276,15 @@ final class BatchRunner: ObservableObject {
         // skipped for now so the jobs behind it can still start on other accounts.
         for job in store.state.batchJobs where job.status == .pending {
             if jobTasks.count >= limit { return }
-            guard let acc = AccountRouting.pickBatchAccount(
-                store.state.accounts, selected: cfg.accountIds, busy: busyAccounts,
-                tried: tried[job.id] ?? [], minRemaining: cfg.minRemainingPercent,
-                availableAtMs: availableAtMs, now: nowMs(), pinned: job.pinnedAccountId) else { continue }
+            let resume = job.submittedAtMs != nil && job.accountId != nil
+            guard let acc = resume
+                ? AccountRouting.pickBatchAccount(store.state.accounts, selected: [], busy: busyAccounts,
+                                                  tried: [], minRemaining: 0, availableAtMs: [:], now: nowMs(),
+                                                  pinned: job.accountId)
+                : AccountRouting.pickBatchAccount(
+                    store.state.accounts, selected: cfg.accountIds, busy: busyAccounts,
+                    tried: tried[job.id] ?? [], minRemaining: cfg.minRemainingPercent,
+                    availableAtMs: availableAtMs, now: nowMs(), pinned: job.pinnedAccountId) else { continue }
             busyAccounts.insert(acc.id)
             store.pool.retain(acc.id)
             setJob(job.id) {
@@ -226,7 +297,8 @@ final class BatchRunner: ObservableObject {
             let jobId = job.id
             let pinned = job.pinnedAccountId != nil
             jobTasks[jobId] = Task { [weak self] in
-                await self?.run(jobId: jobId, prompt: job.prompt, account: acc, pinned: pinned)
+                await self?.run(jobId: jobId, prompt: job.prompt, account: acc, pinned: pinned,
+                                resume: resume, savedURL: job.conversationURL)
             }
         }
     }
@@ -234,6 +306,9 @@ final class BatchRunner: ObservableObject {
     /// False when no account could ever take this job (all tried, signed out or below the floor).
     private func couldEverRun(_ job: BatchJob) -> Bool {
         guard let store else { return false }
+        if job.submittedAtMs != nil, let acc = job.accountId {
+            return store.account(acc).map { $0.authState != "logged_out" } ?? false
+        }
         let cfg = config
         return AccountRouting.pickBatchAccount(store.state.accounts, selected: cfg.accountIds, busy: [],
                                                tried: tried[job.id] ?? [], minRemaining: cfg.minRemainingPercent,
@@ -272,8 +347,10 @@ final class BatchRunner: ObservableObject {
         case retryElsewhere(String, cooldownMs: Int64)
     }
 
-    private func run(jobId: String, prompt: String, account: AccountRecord, pinned: Bool) async {
-        let outcome = await execute(prompt: prompt, account: account)
+    private func run(jobId: String, prompt: String, account: AccountRecord, pinned: Bool,
+                     resume: Bool, savedURL: String?) async {
+        let outcome = await execute(jobId: jobId, prompt: prompt, account: account,
+                                    resume: resume, savedURL: savedURL.flatMap(URL.init(string:)))
         guard let store else { return }
         busyAccounts.remove(account.id)
         jobTasks[jobId] = nil
@@ -304,43 +381,74 @@ final class BatchRunner: ObservableObject {
                 $0.error = pinned ? String(localized: "「\(account.alias)」：\(why)") : String(localized: "「\(account.alias)」：\(why)，改派其他帳號")
                 $0.accountId = nil
                 $0.accountAlias = nil
+                $0.submittedAtMs = nil
+                $0.conversationURL = nil
             }
         }
         store.pool.probeQuota(accountId: account.id, force: true)
     }
 
-    private func execute(prompt: String, account: AccountRecord) async -> Outcome {
+    private func execute(jobId: String, prompt: String, account: AccountRecord,
+                         resume: Bool, savedURL: URL?) async -> Outcome {
         guard let store else { return .failed(String(localized: "App 狀態遺失")) }
         let pool = store.pool
         let id = account.id
         _ = pool.webView(for: account, load: false)
         pool.parkIfDetached(id)
-        if config.newChatPerJob || !pool.isPageReady(id) {
+
+        // A job whose prompt was already sent: reopen its conversation and look for it.
+        var alreadySent = false
+        if resume {
+            if let savedURL, pool.currentURL(id)?.absoluteString != savedURL.absoluteString {
+                pool.load(account, url: savedURL)
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+            } else if !pool.isPageReady(id) && savedURL == nil {
+                pool.loadHome(account)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+            guard await pool.waitForComposer(id, timeout: 45) else {
+                return .failed(String(localized: "已送出，但重新開啟對話時頁面逾時；未重送，請到帳號內查看"))
+            }
+            // Give a long conversation a moment to render its messages.
+            for _ in 0..<6 {
+                if (await pool.call(id, "__museIosPageHasPrompt", prompt) as? Bool) == true { alreadySent = true; break }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        } else if config.newChatPerJob || !pool.isPageReady(id) {
             pool.loadHome(account)
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
-        guard await pool.waitForComposer(id, timeout: 45) else {
-            if store.account(id)?.authState == "logged_out" {
-                return .retryElsewhere(String(localized: "帳號未登入"), cooldownMs: 30 * 60_000)
+        if !resume {
+            guard await pool.waitForComposer(id, timeout: 45) else {
+                if store.account(id)?.authState == "logged_out" {
+                    return .retryElsewhere(String(localized: "帳號未登入"), cooldownMs: 30 * 60_000)
+                }
+                return .retryElsewhere(String(localized: "頁面載入逾時或找不到輸入欄位"), cooldownMs: 5 * 60_000)
             }
-            return .retryElsewhere(String(localized: "頁面載入逾時或找不到輸入欄位"), cooldownMs: 5 * 60_000)
         }
         if Task.isCancelled { return .failed(String(localized: "已取消")) }
         pool.parkIfDetached(id)
         let baseline = (await pool.call(id, "__museIosMessageCount") as? Int) ?? 0
         // A usage-limit notice already on the page (for example "weekly quota used up"
         // while Muse keeps replying from the backup quota) is not a reason to give up.
-        let limitShownBefore = (await pool.call(id, "__museIosLimitHit") as? Bool) == true
-        guard await pool.fillComposer(id, text: prompt) else {
-            return .retryElsewhere(String(localized: "無法填入提示詞"), cooldownMs: 5 * 60_000)
+        let limitShownBefore = alreadySent || (await pool.call(id, "__museIosLimitHit") as? Bool) == true
+
+        if !alreadySent {
+            guard await pool.fillComposer(id, text: prompt) else {
+                return .retryElsewhere(String(localized: "無法填入提示詞"), cooldownMs: 5 * 60_000)
+            }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            var sent = false
+            for _ in 0..<15 {
+                if (await pool.call(id, "__museIosSubmit") as? String) == "ok" { sent = true; break }
+                try? await Task.sleep(nanoseconds: 600_000_000)
+            }
+            guard sent else { return .retryElsewhere(String(localized: "找不到可按的傳送按鈕"), cooldownMs: 5 * 60_000) }
+            setJob(jobId) {
+                $0.submittedAtMs = nowMs()
+                $0.conversationURL = nil
+            }
         }
-        try? await Task.sleep(nanoseconds: 500_000_000)
-        var sent = false
-        for _ in 0..<15 {
-            if (await pool.call(id, "__museIosSubmit") as? String) == "ok" { sent = true; break }
-            try? await Task.sleep(nanoseconds: 600_000_000)
-        }
-        guard sent else { return .retryElsewhere(String(localized: "找不到可按的傳送按鈕"), cooldownMs: 5 * 60_000) }
 
         let startedAt = Date()
         let timeout = TimeInterval(max(1, config.jobTimeoutMinutes) * 60)
@@ -351,6 +459,7 @@ final class BatchRunner: ObservableObject {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             if Task.isCancelled || !isRunning { return .failed(String(localized: "已停止")) }
             pool.parkIfDetached(id)  // the user may have switched away from this account
+            rememberConversation(jobId: jobId, url: pool.currentURL(id))
             if !limitShownBefore && !sawWorking,
                (await pool.call(id, "__museIosLimitHit") as? Bool) == true,
                (await pool.call(id, "__museIosIsGenerating") as? Bool) != true {
@@ -371,8 +480,14 @@ final class BatchRunner: ObservableObject {
                 idleSince = nil
                 continue
             }
-            let count = (await pool.call(id, "__museIosMessageCount") as? Int) ?? 0
-            let progressed = sawWorking || count > baseline
+            let progressed: Bool
+            if alreadySent {
+                // Resumed: done once the last message is a reply, not the prompt itself.
+                progressed = sawWorking || (await pool.call(id, "__museIosLastIsPrompt", prompt) as? Bool) != true
+            } else {
+                let count = (await pool.call(id, "__museIosMessageCount") as? Int) ?? 0
+                progressed = sawWorking || count > baseline
+            }
             if progressed {
                 if idleSince == nil { idleSince = Date() }
                 if let s = idleSince, Date().timeIntervalSince(s) >= 5 {
@@ -380,6 +495,9 @@ final class BatchRunner: ObservableObject {
                     return .done(reply.trimmedReply)
                 }
             } else if Date().timeIntervalSince(startedAt) > 90 {
+                if alreadySent {
+                    return .failed(String(localized: "提示詞已送出，但沒有偵測到回覆；未重送，請到帳號內查看"))
+                }
                 if limitShownBefore {
                     return .retryElsewhere(String(localized: "已達使用上限"), cooldownMs: 6 * 3600_000)
                 }
@@ -388,6 +506,19 @@ final class BatchRunner: ObservableObject {
         }
         let partial = (await pool.call(id, "__museIosLastReply") as? String) ?? ""
         return .failed(partial.isEmpty ? String(localized: "等待回覆逾時") : String(localized: "等待回覆逾時（已取得部分內容）"))
+    }
+
+    /// Keeps the conversation's address once Muse moves off the home page, so a paused
+    /// job can be reopened there.
+    private func rememberConversation(jobId: String, url: URL?) {
+        guard let url, WebViewPool.isMuse(url), url.path.count > 1 else { return }
+        guard let job = store?.state.batchJobs.first(where: { $0.id == jobId }),
+              job.conversationURL != url.absoluteString else { return }
+        store?.mutate(persist: false) { st in
+            if let i = st.batchJobs.firstIndex(where: { $0.id == jobId }) {
+                st.batchJobs[i].conversationURL = url.absoluteString
+            }
+        }
     }
 
     private func setJobStatus(id accountId: String, approval: Bool) {

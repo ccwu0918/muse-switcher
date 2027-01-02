@@ -30,6 +30,7 @@ struct MuseSwitcherApp: App {
         }
         .onChange(of: scenePhase) { _, phase in
             store.appIsActive = (phase == .active)
+            store.appInBackground = (phase == .background)
         }
     }
 }

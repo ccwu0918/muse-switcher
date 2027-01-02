@@ -348,6 +348,23 @@ final class WebViewPool: NSObject, ObservableObject {
         return Self.isMuse(wv.url) && !wv.isLoading
     }
 
+    /// Address of the account's page (the conversation once Muse opens one).
+    func currentURL(_ accountId: String) -> URL? { views[accountId]?.url }
+
+    /// Opens a Muse address (a saved conversation) in the account's page.
+    func load(_ account: AccountRecord, url: URL) {
+        guard Self.isMuse(url) else { return }
+        webView(for: account, load: false).load(URLRequest(url: url))
+    }
+
+    /// Calls a page helper with one string argument.
+    func call(_ accountId: String, _ fn: String, _ arg: String) async -> Any? {
+        guard let data = try? JSONSerialization.data(withJSONObject: [arg]),
+              var json = String(data: data, encoding: .utf8) else { return nil }
+        json = String(json.dropFirst().dropLast())
+        return await evaluate(accountId, "(function(){ try { return typeof window.\(fn) === 'function' ? window.\(fn)(\(json)) : null; } catch(_) { return null; } })()")
+    }
+
     func loadHome(_ account: AccountRecord) {
         webView(for: account, load: false).load(URLRequest(url: Self.museHome))
     }
