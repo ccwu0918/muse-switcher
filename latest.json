@@ -1,7 +1,7 @@
 {
  "version": "1.9.14",
- "build": 11,
- "url": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build11-unsigned.ipa",
- "sha256": "abd0dd7c068fb557802d3b130c6fc42a326e4effbd85bd976c325f1f2f49ba0d",
- "notes": "快捷指令跟著 App 語言；版本顯示 build 編號；新增自動檢查更新。Quick prompts follow the app language; build number in About; automatic update check."
+ "build": 12,
+ "url": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build12-unsigned.ipa",
+ "sha256": "4227b51a6d8b2a51171e7adaf0ecd42bc6090a20a8ea426fdcb583224ba6a036",
+ "notes": "批次產線加入工作後收起鍵盤；回覆只記錄這次提示詞之後的內容；加入新工作時可自動清除已完成的工作；左滑到底直接刪除；方案名稱跟著 App 語言；可加入 SideStore／AltStore 來源。"
 }

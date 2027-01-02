@@ -1,6 +1,26 @@
 # Muse Switcher iOS 繁中版下載
 
-## 1.9.14（build 11）— 最新
+## 1.9.14（build 12）— 最新
+
+下載：[MuseSwitcher-zh-TW-1.9.14-build12-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build12-unsigned.ipa)
+
+SHA-256：`4227b51a6d8b2a51171e7adaf0ecd42bc6090a20a8ea426fdcb583224ba6a036`
+
+SideStore／AltStore 來源：`https://raw.githubusercontent.com/ccwu0918/muse-switcher/ios-builds/source.json`（在「來源」按＋貼上，之後有新 build 可在 SideStore 內一鍵更新）
+
+更新：
+
+- 批次產線加入工作後自動收起鍵盤，鍵盤上方也有「收起鍵盤」
+- **回覆只記錄這次的內容**：Muse 頁面沒有可辨識的訊息區塊時，改從頁面文字找到這次的提示詞，只取它後面到下一則使用者訊息之前的內容，並去掉頁尾介面文字
+- 新增「加入新工作時清除已完成的工作」（預設開啟，失敗的保留）；佇列左滑到底直接刪除
+- 方案名稱（免費方案／Free plan 等）跟著 App 語言顯示
+- 關於頁新增「複製 SideStore／AltStore 來源網址」
+
+建置：ios 分支 commit 7eef688，[GitHub Actions 紀錄](https://github.com/ccwu0918/muse-switcher/actions/runs/53249876988)。用同一個 Apple ID 覆蓋安裝可保留資料。
+
+---
+
+## 1.9.14（build 11）
 
 下載：[MuseSwitcher-zh-TW-1.9.14-build11-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build11-unsigned.ipa)
 

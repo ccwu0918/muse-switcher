@@ -1,0 +1,64 @@
+{
+ "name": "Muse Switcher iOS（非官方繁中版）",
+ "identifier": "io.github.ccwu0918.museswitcher.source",
+ "subtitle": "Muse Switcher 的非官方 iOS 移植版",
+ "website": "https://github.com/ccwu0918/muse-switcher/tree/ios-builds",
+ "iconURL": "https://raw.githubusercontent.com/ccwu0918/muse-switcher/ios/ios/MuseSwitcher/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+ "tintColor": "#0064E0",
+ "apps": [
+  {
+   "name": "Muse Switcher",
+   "bundleIdentifier": "io.github.ccwu0918.museswitcher.zhtw",
+   "developerName": "ccwu0918",
+   "subtitle": "Meta Muse 多帳號切換（非官方）",
+   "localizedDescription": "Muse Switcher 的非官方 iOS 移植版，以 lucaisgrowing/muse-switcher（MIT）為基礎，與 Meta 無關。介面支援繁體中文、简体中文、English。",
+   "iconURL": "https://raw.githubusercontent.com/ccwu0918/muse-switcher/ios/ios/MuseSwitcher/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+   "tintColor": "#0064E0",
+   "category": "utilities",
+   "versions": [
+    {
+     "version": "1.9.14",
+     "buildVersion": "12",
+     "marketingVersion": "1.9.14 (12)",
+     "date": "2027-01-02T13:10:00+08:00",
+     "localizedDescription": "批次產線加入工作後收起鍵盤；回覆只記錄這次提示詞之後的內容；加入新工作時可自動清除已完成的工作；左滑到底直接刪除；方案名稱跟著 App 語言；可加入 SideStore／AltStore 來源。",
+     "downloadURL": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build12-unsigned.ipa",
+     "size": 1623636,
+     "sha256": "4227b51a6d8b2a51171e7adaf0ecd42bc6090a20a8ea426fdcb583224ba6a036",
+     "minOSVersion": "17.0"
+    },
+    {
+     "version": "1.9.14",
+     "buildVersion": "11",
+     "marketingVersion": "1.9.14 (11)",
+     "date": "2027-01-02T12:05:00+08:00",
+     "localizedDescription": "快捷指令跟著 App 語言；版本顯示 build 編號；自動檢查更新。",
+     "downloadURL": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build11-unsigned.ipa",
+     "size": 1617585,
+     "sha256": "abd0dd7c068fb557802d3b130c6fc42a326e4effbd85bd976c325f1f2f49ba0d",
+     "minOSVersion": "17.0"
+    },
+    {
+     "version": "1.9.14",
+     "buildVersion": "10",
+     "marketingVersion": "1.9.14 (10)",
+     "date": "2027-01-02T11:40:00+08:00",
+     "localizedDescription": "已送出的工作不重送；截圖不再暫停產線；回到 App 自動繼續。",
+     "downloadURL": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build10-unsigned.ipa",
+     "size": 1592004,
+     "sha256": "fbd7614c37a9a35d8f7d9d5652c78a77e27972c72216f240787e132e3c922aac",
+     "minOSVersion": "17.0"
+    }
+   ],
+   "appPermissions": {
+    "entitlements": [],
+    "privacy": {
+     "NSCameraUsageDescription": "讓 Muse 網頁上傳照片時可以使用相機。",
+     "NSMicrophoneUsageDescription": "讓 Muse 網頁使用語音輸入時可以存取麥克風。",
+     "NSPhotoLibraryUsageDescription": "讓 Muse 網頁上傳圖片時可以選擇照片。"
+    }
+   }
+  }
+ ],
+ "news": []
+}
