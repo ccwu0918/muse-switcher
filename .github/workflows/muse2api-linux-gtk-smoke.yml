@@ -28,7 +28,7 @@ jobs:
       - name: Install GTK and isolated virtual desktop dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev xvfb xauth dbus-x11 at-spi2-core python3-pyatspi
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev xvfb xauth dbus-x11 at-spi2-core python3-pyatspi xdotool x11-utils x11-apps openbox
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
         with:
@@ -49,6 +49,7 @@ jobs:
           use rfd::{AsyncFileDialog, AsyncMessageDialog, MessageButtons, MessageDialogResult, MessageLevel};
           use std::{io::Write, path::PathBuf};
           async fn decision(title: &str) -> MessageDialogResult {
+              println!("OPEN {title}");
               AsyncMessageDialog::new()
                   .set_title(title)
                   .set_description("Synthetic native dialog test; no provider or network request")
@@ -63,12 +64,14 @@ jobs:
               println!("PASS explicit No");
               assert_eq!(decision("GTK smoke: approve").await, MessageDialogResult::Yes);
               println!("PASS explicit Yes");
+              println!("OPEN GTK smoke: cancel save");
               let cancel = AsyncFileDialog::new().set_title("GTK smoke: cancel save")
                   .set_directory(&dir).set_file_name("cancelled.png").add_filter("Media", &["png"])
                   .save_file().await;
               assert!(cancel.is_none());
               assert!(!dir.join("cancelled.png").exists());
               println!("PASS save cancellation");
+              println!("OPEN GTK smoke: save");
               let selected = AsyncFileDialog::new().set_title("GTK smoke: save")
                   .set_directory(&dir).set_file_name("fixture.png").add_filter("Media", &["png"])
                   .save_file().await.expect("save path");
@@ -81,14 +84,17 @@ jobs:
           cargo build --example gtk_dialog_ci_smoke
           ldd target/debug/examples/gtk_dialog_ci_smoke | tee "$RUNNER_TEMP/gtk-dialog-ldd.txt"
           grep -F 'libgtk-3.so' "$RUNNER_TEMP/gtk-dialog-ldd.txt"
-      - name: Interact with real native dialogs (AT-SPI, no Zenity)
+      - name: Interact with real native dialogs (AT-SPI and X11, no Zenity)
         shell: bash
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/gtk-smoke.py" <<'PY'
-          import os, pathlib, subprocess, sys, tempfile, time
+          import os, pathlib, re, subprocess, sys, tempfile, time
           import pyatspi
           binary = pathlib.Path(sys.argv[1]).resolve(strict=True)
+          outdir = pathlib.Path(os.environ["RUNNER_TEMP"])
+          def cmd(*args, timeout=5):
+              return subprocess.run(args, text=True, capture_output=True, timeout=timeout)
           def walk(root):
               pending = [root]
               seen = 0
@@ -102,48 +108,127 @@ jobs:
                       pass
           def norm(s):
               return s.replace("_", "").replace("&", "").strip().casefold()
-          def press(title, label, proc):
-              deadline = time.monotonic() + 30
+          def accessibility_action(title, label):
+              for window in walk(pyatspi.Registry.getDesktop(0)):
+                  try:
+                      if window.name != title:
+                          continue
+                  except Exception:
+                      continue
+                  for button in walk(window):
+                      try:
+                          if norm(button.name or "") != norm(label) or button.getRole() != pyatspi.ROLE_PUSH_BUTTON:
+                              continue
+                          if button.getState().contains(pyatspi.STATE_SHOWING) and button.queryAction().doAction(0):
+                              return True
+                      except Exception:
+                          continue
+              return False
+          def visible_windows(title, pid):
+              result = cmd("xdotool", "search", "--onlyvisible", "--name", "^" + re.escape(title) + "$")
+              matches = []
+              for wid in result.stdout.split():
+                  owner = cmd("xdotool", "getwindowpid", wid)
+                  name = cmd("xdotool", "getwindowname", wid)
+                  if owner.returncode == 0 and owner.stdout.strip() == str(pid) and name.stdout.strip() == title:
+                      matches.append(wid)
+              return matches
+          def diagnostics():
+              lines = []
+              try:
+                  lines.append(cmd("xwininfo", "-root", "-tree").stdout)
+              except Exception as e:
+                  lines.append("X11 diagnostic error: " + repr(e))
+              try:
+                  for n in walk(pyatspi.Registry.getDesktop(0)):
+                      try:
+                          lines.append(f"AT-SPI {n.getRoleName()} {n.name!r}")
+                      except Exception:
+                          continue
+              except Exception as e:
+                  lines.append("AT-SPI diagnostic error: " + repr(e))
+              (outdir / "gtk-desktop-diagnostic.txt").write_text("\n".join(lines))
+              try:
+                  cmd("xwd", "-root", "-silent", "-out", str(outdir / "gtk-desktop-failure.xwd"))
+              except Exception:
+                  pass
+          def press(title, label, key, proc):
+              start = time.monotonic()
+              deadline = start + 45
+              last_error = None
               while time.monotonic() < deadline:
                   if proc.poll() is not None:
                       raise RuntimeError(f"native harness exited before {title}: {proc.returncode}")
                   try:
-                      desktop = pyatspi.Registry.getDesktop(0)
-                      for window in walk(desktop):
-                          if window.name != title:
-                              continue
-                          for button in walk(window):
-                              if norm(button.name or "") == norm(label) and button.getRole() == pyatspi.ROLE_PUSH_BUTTON:
-                                  if button.getState().contains(pyatspi.STATE_SHOWING) and button.queryAction().doAction(0):
-                                      print(f"Pressed native {label} in {title}", flush=True)
-                                      return
-                  except Exception:
-                      pass
+                      ids = visible_windows(title, proc.pid)
+                      if len(ids) == 1:
+                          if accessibility_action(title, label):
+                              print(f"AT-SPI pressed {label} in {title}", flush=True)
+                              return
+                          if time.monotonic() - start >= 5:
+                              wid = ids[0]
+                              active = cmd("xdotool", "windowactivate", "--sync", wid)
+                              if active.returncode != 0:
+                                  raise RuntimeError("could not activate matched native window")
+                              focused = cmd("xdotool", "getactivewindow")
+                              if focused.returncode != 0 or focused.stdout.strip() != wid or visible_windows(title, proc.pid) != [wid]:
+                                  raise RuntimeError("native focus/title changed; no input sent")
+                              result = cmd("xdotool", "key", "--clearmodifiers", key)
+                              if result.returncode != 0:
+                                  raise RuntimeError("native key invocation failed")
+                              print(f"X11 pressed {key} for {label} in {title} (PID/title verified)", flush=True)
+                              return
+                  except Exception as e:
+                      last_error = repr(e)
                   time.sleep(0.25)
-              raise TimeoutError(f"native dialog/button not observed: {title}/{label}")
-          with tempfile.TemporaryDirectory(prefix="gtk-smoke-") as raw:
-              temp = pathlib.Path(raw)
-              empty_path = temp / "empty-path"
-              empty_path.mkdir()
-              fixture = temp / "fixture"
-              fixture.mkdir()
-              env = dict(os.environ, PATH=str(empty_path), NO_AT_BRIDGE="0", LANG="C.UTF-8", LC_ALL="C.UTF-8")
-              log = pathlib.Path(os.environ["RUNNER_TEMP"]) / "gtk-dialog.log"
-              with log.open("w+") as output:
-                  proc = subprocess.Popen([str(binary), str(fixture)], env=env, stdout=output, stderr=subprocess.STDOUT)
-                  try:
-                      for title, button in [("GTK smoke: reject", "No"), ("GTK smoke: approve", "Yes"), ("GTK smoke: cancel save", "Cancel"), ("GTK smoke: save", "Save")]:
-                          press(title, button, proc)
-                      assert proc.wait(timeout=30) == 0
-                      assert (fixture / "fixture.png").read_bytes() == b"synthetic-dialog-fixture"
-                      assert not (fixture / "cancelled.png").exists()
-                  finally:
-                      if proc.poll() is None:
-                          proc.kill()
-                          proc.wait(timeout=10)
-                      output.seek(0)
-                      print(output.read(), flush=True)
+              raise TimeoutError(f"native dialog/button not observed: {title}/{label}; last error={last_error}")
+          # Start accessibility services before launching GTK; use a window manager so
+          # the fallback can verify focus. No raw response-code injection is used.
+          wm = subprocess.Popen(["openbox"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+          try:
+              for _ in range(40):
+                  if "_NET_SUPPORTING_WM_CHECK(WINDOW)" in cmd("xprop", "-root", "_NET_SUPPORTING_WM_CHECK").stdout:
+                      break
+                  time.sleep(0.25)
+              else:
+                  raise RuntimeError("isolated X11 window manager did not start")
+              pyatspi.Registry.getDesktop(0)
+              with tempfile.TemporaryDirectory(prefix="gtk-smoke-") as raw:
+                  temp = pathlib.Path(raw)
+                  empty_path = temp / "empty-path"
+                  empty_path.mkdir()
+                  fixture = temp / "fixture"
+                  fixture.mkdir()
+                  env = dict(os.environ, PATH=str(empty_path), NO_AT_BRIDGE="0",
+                             GTK_MODULES="atk-bridge", GDK_BACKEND="x11",
+                             GTK_USE_PORTAL="0", LANG="C.UTF-8", LC_ALL="C.UTF-8")
+                  log = outdir / "gtk-dialog.log"
+                  with log.open("w+") as output:
+                      proc = subprocess.Popen([str(binary), str(fixture)], env=env, stdout=output, stderr=subprocess.STDOUT)
+                      try:
+                          for title, button, key in [
+                              ("GTK smoke: reject", "No", "alt+n"),
+                              ("GTK smoke: approve", "Yes", "alt+y"),
+                              ("GTK smoke: cancel save", "Cancel", "Escape"),
+                              ("GTK smoke: save", "Save", "alt+s"),
+                          ]:
+                              press(title, button, key, proc)
+                          assert proc.wait(timeout=30) == 0
+                          assert (fixture / "fixture.png").read_bytes() == b"synthetic-dialog-fixture"
+                          assert not (fixture / "cancelled.png").exists()
+                      except Exception:
+                          diagnostics()
+                          raise
+                      finally:
+                          if proc.poll() is None:
+                              proc.kill()
+                              proc.wait(timeout=10)
+                          output.seek(0)
+                          print(output.read(), flush=True)
               print("PASS actual GTK3 No, Yes, cancelled save, exclusive fixture save; PATH excludes Zenity")
+          finally:
+              wm.terminate()
+              wm.wait(timeout=5)
           PY
           export NO_AT_BRIDGE=0 GTK_A11Y=1
           dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" /usr/bin/python3 "$RUNNER_TEMP/gtk-smoke.py" "$PWD/windows/src-tauri/target/debug/examples/gtk_dialog_ci_smoke"
@@ -156,5 +241,7 @@ jobs:
             ${{ runner.temp }}/rfd-features.txt
             ${{ runner.temp }}/gtk-dialog-ldd.txt
             ${{ runner.temp }}/gtk-dialog.log
+            ${{ runner.temp }}/gtk-desktop-diagnostic.txt
+            ${{ runner.temp }}/gtk-desktop-failure.xwd
           if-no-files-found: warn
           retention-days: 14
