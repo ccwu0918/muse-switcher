@@ -100,7 +100,42 @@
     return [];
   }
 
-  /** The messages after this prompt (the reply to it), capped; "" when the prompt is not found. */
+  const NEXT_USER_RE = /(?:^|\n)\s*(?:用户消息|用戶訊息|用戶消息|你|User message|You)\s*[:：]/;
+  const ASSISTANT_PREFIX_RE = /^\s*(?:助手消息|助手訊息|Assistant message|Muse)\s*[:：]\s*/;
+  const UI_TAIL = new Set(["", "消息", "訊息", "Message", "Messages", "Muse", "发送消息", "傳送訊息", "Send a message"]);
+
+  /** Text that follows the last copy of the prompt in `text`, up to the next user turn,
+   * without Muse's own labels and the composer text at the bottom of the page. */
+  function textAfterPrompt(text, prompt) {
+    const full = String(prompt || "").replace(/\s+/g, "");
+    if (full.length < 4) return null;
+    const src = String(text || "");
+    let sq = "";
+    const map = [];
+    for (let i = 0; i < src.length; i++) {
+      if (!/\s/.test(src[i])) { sq += src[i]; map.push(i); }
+    }
+    let at = sq.lastIndexOf(full);
+    let len = full.length;
+    if (at < 0) {
+      const head = full.slice(0, 80);
+      at = sq.lastIndexOf(head);
+      len = Math.min(full.length, sq.length - at);
+      if (at < 0) return null;
+    }
+    const endSq = Math.min(at + len, map.length) - 1;
+    let rest = src.slice(map[endSq] + 1);
+    const next = rest.search(NEXT_USER_RE);
+    if (next >= 0) rest = rest.slice(0, next);
+    rest = rest.replace(ASSISTANT_PREFIX_RE, "");
+    const lines = rest.split("\n");
+    while (lines.length && UI_TAIL.has(lines[lines.length - 1].trim())) lines.pop();
+    while (lines.length && lines[0].trim() === "") lines.shift();
+    return lines.join("\n").trim().slice(0, 12000);
+  }
+
+  /** The reply to this prompt only: the message blocks after it when the page has them,
+   * otherwise the page text after the prompt. "" when the prompt is not on the page. */
   window.__museIosReplyAfter = function (prompt) {
     try {
       const needle = String(prompt || "").replace(/\s+/g, "").slice(0, 80);
@@ -110,9 +145,14 @@
       for (let i = els.length - 1; i >= 0; i--) {
         if (String(els[i].innerText || els[i].textContent || "").replace(/\s+/g, "").indexOf(needle) >= 0) { at = i; break; }
       }
-      if (at < 0) return "";
-      return els.slice(at + 1).map((el) => String(el.innerText || el.textContent || "").trim())
-        .filter(Boolean).join("\n\n").slice(0, 12000);
+      if (at >= 0) {
+        const joined = els.slice(at + 1).map((el) => String(el.innerText || el.textContent || "").trim())
+          .filter(Boolean).join("\n\n");
+        if (joined) return joined.slice(0, 12000);
+      }
+      const root = document.querySelector("main") || document.body;
+      const pageText = root ? String(root.innerText || root.textContent || "") : "";
+      return textAfterPrompt(pageText, prompt) || "";
     } catch (_) {
       return "";
     }
@@ -160,6 +200,10 @@
         const els = Array.from(document.querySelectorAll(s)).filter((el) => (el.innerText || el.textContent || "").trim());
         if (els.length) return squash(els[els.length - 1].innerText || els[els.length - 1].textContent).indexOf(needle) >= 0;
       }
+      // No message blocks: the prompt is last when nothing but page chrome follows it.
+      const root = document.querySelector("main") || document.body;
+      const after = textAfterPrompt(root ? String(root.innerText || root.textContent || "") : "", prompt);
+      return after === "";
     } catch (_) {}
     return false;
   };

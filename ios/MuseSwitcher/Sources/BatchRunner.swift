@@ -24,8 +24,15 @@ final class BatchRunner: ObservableObject {
 
     // MARK: - Queue editing
 
+    /// With "clear finished jobs when adding" on, finished jobs leave the queue first.
+    private func clearDoneIfWanted() {
+        guard let store, store.state.batchConfig.clearDoneOnAdd else { return }
+        store.mutate { $0.batchJobs.removeAll { $0.status == .done } }
+    }
+
     func enqueue(_ prompts: [String]) {
         guard let store, !prompts.isEmpty else { return }
+        clearDoneIfWanted()
         let room = max(0, 200 - store.state.batchJobs.count)
         let jobs = prompts.prefix(room).map { BatchJob(prompt: $0) }
         store.mutate { $0.batchJobs.append(contentsOf: jobs) }
@@ -39,6 +46,7 @@ final class BatchRunner: ObservableObject {
     /// "Each account once": the same prompt as one job per account, each pinned to its account.
     func enqueueEachAccount(_ prompt: String, accounts: [AccountRecord]) {
         guard let store, !accounts.isEmpty else { return }
+        clearDoneIfWanted()
         let room = max(0, 200 - store.state.batchJobs.count)
         let jobs = accounts.prefix(room).map { acc -> BatchJob in
             var job = BatchJob(prompt: prompt)
@@ -527,7 +535,10 @@ final class BatchRunner: ObservableObject {
            !after.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return after.trimmedReply
         }
-        return ((await pool.call(id, "__museIosLastReply") as? String) ?? "").trimmedReply
+        // The prompt wasn't found on the page: keep only the end of the last message,
+        // never a whole conversation.
+        let last = ((await pool.call(id, "__museIosLastReply") as? String) ?? "").trimmedReply
+        return last.count > 1500 ? "…" + String(last.suffix(1500)) : last
     }
 
     /// Keeps the conversation's address once Muse moves off the home page, so a paused

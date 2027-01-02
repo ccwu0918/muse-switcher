@@ -326,3 +326,5 @@
 "略過此版本" = "Skip this version";
 "目前版本：%@" = "Current version: %@";
 "自動檢查更新" = "Check for updates automatically";
+"收起鍵盤" = "Hide keyboard";
+"加入新工作時清除已完成的工作" = "Clear finished jobs when adding new ones";

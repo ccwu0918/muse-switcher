@@ -7,6 +7,7 @@ struct BatchView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var input = ""
+    @FocusState private var inputFocused: Bool
     @AppStorage("batchSplitMode") private var splitMode = AccountRouting.SplitMode.whole.rawValue
     @State private var repeatCount = 3
     @State private var showing: BatchJob?
@@ -26,6 +27,7 @@ struct BatchView: View {
 
                 Section("新增工作") {
                     TextEditor(text: $input)
+                        .focused($inputFocused)
                         .frame(minHeight: 120)
                         .font(.body)
                         .overlay(alignment: .topLeading) {
@@ -61,6 +63,7 @@ struct BatchView: View {
                         Button {
                             if let prompt = preview.first { batch.enqueueEachAccount(prompt, accounts: targets) }
                             input = ""
+                            inputFocused = false
                         } label: {
                             Label("加入佇列（\(targets.count) 個帳號各 1 筆）", systemImage: "person.2.circle")
                         }
@@ -69,6 +72,7 @@ struct BatchView: View {
                         Button {
                             batch.enqueue(preview)
                             input = ""
+                            inputFocused = false
                         } label: {
                             Label("加入佇列（\(preview.count) 筆）", systemImage: "plus.circle")
                         }
@@ -99,6 +103,7 @@ struct BatchView: View {
                     Stepper("同一帳號間隔 \(cfg.cooldownMinutes) 分鐘", value: configBinding(\.cooldownMinutes), in: 0...120, step: 1)
                     Stepper("單筆逾時 \(cfg.jobTimeoutMinutes) 分鐘", value: configBinding(\.jobTimeoutMinutes), in: 2...60)
                     Toggle("每筆開新對話", isOn: configBinding(\.newChatPerJob))
+                    Toggle("加入新工作時清除已完成的工作", isOn: configBinding(\.clearDoneOnAdd))
                 }
                 .disabled(batch.isRunning)
 
@@ -125,7 +130,7 @@ struct BatchView: View {
                     ForEach(Array(jobs.enumerated()), id: \.element.id) { n, job in
                         Button { showing = job } label: { JobRow(index: n + 1, job: job) }
                             .buttonStyle(.plain)
-                            .swipeActions {
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 if job.status != .running && job.status != .waitingApproval {
                                     Button(role: .destructive) { batch.delete(job.id) } label: { Label("刪除", systemImage: "trash") }
                                 }
@@ -155,6 +160,13 @@ struct BatchView: View {
                 }
             }
             .toastOverlay(store)
+            .scrollDismissesKeyboard(.interactively)
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("收起鍵盤") { inputFocused = false }
+                }
+            }
             .navigationTitle("多帳號批次產線")
             .onAppear { batch.pruneSelection() }
             .navigationBarTitleDisplayMode(.inline)

@@ -465,9 +465,11 @@ struct BatchConfig: Codable, Equatable {
     var maxParallel: Int = 2
     var newChatPerJob: Bool = true
     var jobTimeoutMinutes: Int = 15
+    /// Adding new jobs first removes finished ones (failed jobs stay for retry).
+    var clearDoneOnAdd: Bool = true
 
     enum CodingKeys: String, CodingKey {
-        case accountIds, minRemainingPercent, cooldownMinutes, maxParallel, newChatPerJob, jobTimeoutMinutes
+        case accountIds, minRemainingPercent, cooldownMinutes, maxParallel, newChatPerJob, jobTimeoutMinutes, clearDoneOnAdd
     }
 
     init() {}
@@ -480,6 +482,7 @@ struct BatchConfig: Codable, Equatable {
         maxParallel = c.value(.maxParallel, 2)
         newChatPerJob = c.value(.newChatPerJob, true)
         jobTimeoutMinutes = c.value(.jobTimeoutMinutes, 15)
+        clearDoneOnAdd = c.value(.clearDoneOnAdd, true)
     }
 }
 
