@@ -334,3 +334,5 @@
 "已複製來源網址；在 SideStore 或 AltStore 的「來源」按＋貼上即可" = "已复制来源地址；在 SideStore 或 AltStore 的「来源」按＋粘贴即可";
 "複製 SideStore／AltStore 來源網址" = "复制 SideStore／AltStore 来源地址";
 "%@ 重置" = "%@ 重置";
+"上次檢查：%@" = "上次检查：%@";
+"下載 build %lld" = "下载 build %lld";

@@ -106,6 +106,15 @@ struct SettingsView: View {
                 }
             }
             .toastOverlay(store)
+            // Settings is a sheet, so the update alert on the main screen can't show while it is open.
+            .background(Color.clear.alert(item: $updates.available) { info in
+                Alert(
+                    title: Text("有新版本：\(info.version)（build \(info.build)）"),
+                    message: Text(info.notes ?? ""),
+                    primaryButton: .default(Text("下載")) { updates.openDownload(info) },
+                    secondaryButton: .cancel(Text("略過此版本")) { updates.skip(info) }
+                )
+            })
             .alert(item: $outcome) { r in
                 Alert(title: Text(r.title), message: Text(r.message), dismissButton: .default(Text("好")))
             }
@@ -364,9 +373,7 @@ struct SettingsView: View {
                 get: { store.state.settings.autoCheckUpdates },
                 set: { v in store.updateSettings { $0.autoCheckUpdates = v } }))
             Button {
-                Task {
-                    if let msg = await updates.check(manual: true) { store.show(msg) }
-                }
+                Task { _ = await updates.check(manual: true) }
             } label: {
                 HStack {
                     Text("檢查更新")
@@ -374,6 +381,22 @@ struct SettingsView: View {
                 }
             }
             .disabled(updates.checking)
+            if let result = updates.lastResult {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(result).font(.footnote)
+                    if updates.lastCheckMs > 0 {
+                        Text("上次檢查：\(Date(timeIntervalSince1970: TimeInterval(updates.lastCheckMs) / 1000).formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let info = updates.newer {
+                Button {
+                    updates.openDownload(info)
+                } label: {
+                    Label("下載 build \(info.build)", systemImage: "arrow.down.circle")
+                }
+            }
             Button {
                 UIPasteboard.general.string = UpdateChecker.sideStoreSource
                 store.show(String(localized: "已複製來源網址；在 SideStore 或 AltStore 的「來源」按＋貼上即可"))

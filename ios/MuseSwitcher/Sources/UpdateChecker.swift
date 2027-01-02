@@ -22,6 +22,11 @@ final class UpdateChecker: ObservableObject {
 
     @Published var available: UpdateInfo?
     @Published private(set) var checking = false
+    /// Newest build found by the last check when it is newer than this one (kept after "skip"),
+    /// so Settings can always offer the download.
+    @Published private(set) var newer: UpdateInfo?
+    /// Outcome of the last check, shown under the button in Settings.
+    @Published private(set) var lastResult: String?
 
     private let lastCheckKey = "updateLastCheckMs"
     private let skippedKey = "updateSkippedBuild"
@@ -42,9 +47,19 @@ final class UpdateChecker: ObservableObject {
 
     /// Returns a message for a manual check; nil when an update was found (the alert shows it).
     func check(manual: Bool) async -> String? {
-        guard !checking else { return nil }
+        if checking {
+            // An automatic check is already running: wait for it and report its outcome.
+            while checking { try? await Task.sleep(nanoseconds: 200_000_000) }
+            return lastResult
+        }
         checking = true
         defer { checking = false }
+        let result = await fetch(manual: manual)
+        lastResult = result
+        return result
+    }
+
+    private func fetch(manual: Bool) async -> String {
         UserDefaults.standard.set(Double(nowMs()), forKey: lastCheckKey)
         var comps = URLComponents(url: Self.manifestURL, resolvingAgainstBaseURL: false)!
         comps.queryItems = [URLQueryItem(name: "t", value: String(nowMs() / 60_000))]
@@ -59,11 +74,13 @@ final class UpdateChecker: ObservableObject {
             let info = try JSONDecoder().decode(UpdateInfo.self, from: data)
             guard Self.isTrustedDownload(info.url) else { return String(localized: "版本資訊的下載網址無效") }
             if info.build > Self.currentBuild {
+                newer = info
                 if manual || UserDefaults.standard.integer(forKey: skippedKey) != info.build {
                     available = info
                 }
-                return nil
+                return String(localized: "有新版本：\(info.version)（build \(info.build)）")
             }
+            newer = nil
             return String(localized: "已是最新版本（\(Self.versionText)）")
         } catch {
             return String(localized: "無法取得版本資訊，請稍後再試")
