@@ -211,10 +211,10 @@ struct AccountRow: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(rem <= 10 ? .red : (rem <= 30 ? .orange : .green))
                 if let plan = account.quota?.displayPlan {
-                    Text(plan).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    Text(plan).font(.caption2).foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
                 }
                 if let reset = account.quota?.displayReset {
-                    Text(reset).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    Text(reset).font(.caption2.weight(.semibold)).foregroundStyle(Color.accentColor).lineLimit(1)
                 }
             }
         } else {

@@ -233,6 +233,15 @@ final class AppStore: ObservableObject {
         guard let i = state.accounts.firstIndex(where: { $0.id == accountId }) else { return }
         var q = quota
         if q.updatedAtMs == 0 { q.updatedAtMs = nowMs() }
+        // The page also reports quota passively (percent only). Keep the plan and reset
+        // date from the last full query instead of wiping them.
+        if let old = state.accounts[i].quota {
+            if q.planName == nil { q.planName = old.planName }
+            if q.planKind == nil { q.planKind = old.planKind }
+            if q.resetsAtMs == nil, let r = old.resetsAtMs, r > nowMs() { q.resetsAtMs = r }
+            if q.extraRemainingPercent == nil { q.extraRemainingPercent = old.extraRemainingPercent }
+            if q.resetText == nil { q.resetText = old.resetText }
+        }
         if state.accounts[i].quota != q {
             state.accounts[i].quota = q
             save()

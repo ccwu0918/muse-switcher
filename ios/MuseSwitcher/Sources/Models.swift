@@ -28,13 +28,13 @@ struct QuotaInfo: Codable, Equatable, Hashable {
         case usedPercent, remainingPercent, resetText, planName, extraRemainingPercent, updatedAtMs, planKind, resetsAtMs
     }
 
-    /// "1/5 重置" / "resets 1/5" in the app's language; nil when the date is unknown or past.
+    /// "2027/1/5 重置" / "resets 1/5/2027" in the app's language; nil when unknown or past.
     var displayReset: String? {
         guard let ms = resetsAtMs, ms > nowMs() - 3600_000 else { return nil }
         let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
         let f = DateFormatter()
         f.locale = Locale(identifier: Bundle.main.preferredLocalizations.first ?? "en")
-        f.setLocalizedDateFormatFromTemplate("Md")
+        f.setLocalizedDateFormatFromTemplate("yMd")
         let day = f.string(from: date)
         return String(localized: "\(day) 重置")
     }
