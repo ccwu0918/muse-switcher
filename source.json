@@ -18,6 +18,17 @@
    "versions": [
     {
      "version": "1.9.14",
+     "buildVersion": "21",
+     "marketingVersion": "1.9.14 (21)",
+     "date": "2027-01-02T20:20:00+08:00",
+     "localizedDescription": "連線檢查改為同時檢查 api.muse.ai、auth.muse.ai、muse.ai，並完整下載 muse.ai 首頁；帳號網頁載入 Muse 連續失敗時會立即重新檢查。修正未開 VPN 時仍顯示「正常」。",
+     "downloadURL": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build21-unsigned.ipa",
+     "size": 1712966,
+     "sha256": "ff1b3df865aceef81a87fdb64c27340bcfa13764cfc35ccbfcdf89b73e8894bf",
+     "minOSVersion": "17.0"
+    },
+    {
+     "version": "1.9.14",
      "buildVersion": "20",
      "marketingVersion": "1.9.14 (20)",
      "date": "2027-01-02T19:10:00+08:00",

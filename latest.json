@@ -1,7 +1,7 @@
 {
  "version": "1.9.14",
- "build": 20,
- "url": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build20-unsigned.ipa",
- "sha256": "06400c7b886b74814bf976c69d7c6d07f0120dd1dba557e8680bf641c6108d98",
- "notes": "新增連線檢查：連不上 Muse（api.muse.ai）時顯示提示，並暫停所有帳號的批次任務、巡檢、額度查詢與網頁載入；按「重新檢查」恢復。"
+ "build": 21,
+ "url": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build21-unsigned.ipa",
+ "sha256": "ff1b3df865aceef81a87fdb64c27340bcfa13764cfc35ccbfcdf89b73e8894bf",
+ "notes": "連線檢查改為同時檢查 api.muse.ai、auth.muse.ai、muse.ai，並完整下載 muse.ai 首頁；帳號網頁載入 Muse 連續失敗時會立即重新檢查。修正未開 VPN 時仍顯示「正常」。"
 }

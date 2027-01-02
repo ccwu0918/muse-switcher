@@ -1,6 +1,22 @@
 # Muse Switcher iOS 繁中版下載
 
-## 1.9.14（build 20）— 最新
+## 1.9.14（build 21）— 最新
+
+下載：[MuseSwitcher-zh-TW-1.9.14-build21-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build21-unsigned.ipa)
+
+SHA-256：`ff1b3df865aceef81a87fdb64c27340bcfa13764cfc35ccbfcdf89b73e8894bf`
+
+更新：
+
+- 連線檢查同時檢查 api.muse.ai、auth.muse.ai、muse.ai，全部連得上才算正常，muse.ai 首頁要完整下載
+- 帳號網頁載入 Muse 時 1 分鐘內 2 次網路錯誤，立即重新檢查
+- 修正：未開 VPN、auth.muse.ai 連線中斷時，build 20 仍顯示「正常」
+
+建置：ios 分支 commit 966c838，[GitHub Actions 紀錄](https://github.com/ccwu0918/muse-switcher/actions/runs/53294037451)。
+
+---
+
+## 1.9.14（build 20）
 
 下載：[MuseSwitcher-zh-TW-1.9.14-build20-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build20-unsigned.ipa)
 
