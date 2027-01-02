@@ -1,7 +1,7 @@
 {
  "version": "1.9.14",
- "build": 13,
- "url": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build13-unsigned.ipa",
- "sha256": "61692b5e029d6851e036ab6a7372f23a449040a41dd84c218d54bc561bdc29aa",
- "notes": "帳號清單在剩餘額度與方案後方顯示 Meta Muse 的額度重置日期（例如「1/5 重置」），日期格式跟著 App 語言。"
+ "build": 14,
+ "url": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build14-unsigned.ipa",
+ "sha256": "865838f96d62229e2e20c7f73dab78ddfe50dc6a31716a626baccb79894325bc",
+ "notes": "修正「檢查更新」找到新版本時沒有反應；設定頁內直接顯示檢查結果，並提供「下載 build N」按鈕。包含 build 13 的額度重置日期。"
 }

@@ -18,6 +18,17 @@
    "versions": [
     {
      "version": "1.9.14",
+     "buildVersion": "14",
+     "marketingVersion": "1.9.14 (14)",
+     "date": "2027-01-02T14:05:00+08:00",
+     "localizedDescription": "修正「檢查更新」找到新版本時沒有反應；設定頁內直接顯示檢查結果，並提供「下載 build N」按鈕。包含 build 13 的額度重置日期。",
+     "downloadURL": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build14-unsigned.ipa",
+     "size": 1626581,
+     "sha256": "865838f96d62229e2e20c7f73dab78ddfe50dc6a31716a626baccb79894325bc",
+     "minOSVersion": "17.0"
+    },
+    {
+     "version": "1.9.14",
      "buildVersion": "13",
      "marketingVersion": "1.9.14 (13)",
      "date": "2027-01-02T13:35:00+08:00",
