@@ -1,0 +1,3 @@
+zh-Hant: extracted 381 CJK keys, missing 0
+zh-Hans: extracted 381 CJK keys, missing 0
+en: extracted 381 CJK keys, missing 0
