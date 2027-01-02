@@ -374,6 +374,12 @@ struct SettingsView: View {
                 }
             }
             .disabled(updates.checking)
+            Button {
+                UIPasteboard.general.string = UpdateChecker.sideStoreSource
+                store.show(String(localized: "已複製來源網址；在 SideStore 或 AltStore 的「來源」按＋貼上即可"))
+            } label: {
+                Label("複製 SideStore／AltStore 來源網址", systemImage: "link")
+            }
             Text("這是 Muse Switcher 的非官方 iOS 移植版（台灣繁體中文），以 lucaisgrowing/muse-switcher（MIT 授權）的 Android 版為基礎。與 Meta 無關。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)

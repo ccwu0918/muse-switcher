@@ -53,7 +53,7 @@
     var subType = s.subscriptionType || s.subscription_type || "";
     var tier = s.tier && str(s.tier.name);
     var plan = str(s.usageRowLabel) || str(s.usage_row_label) || tier ||
-      (subType === "PAID" ? "訂閱版" : subType === "FREE" ? "免費版" : "");
+      "";
     var reset = str(s.statusSubtitle) || str(s.usageRowFooter) || "";
     if (!reset) {
       var r = u.resetsAt != null ? u.resetsAt : u.resets_at;
@@ -63,6 +63,8 @@
       }
     }
     var out = { updatedAtMs: Date.now() };
+    var kind = u.state === "UNLIMITED" ? "UNLIMITED" : (subType === "PAID" || subType === "FREE" ? subType : "");
+    if (kind) out.planKind = kind;
     if (used !== null) { out.usedPercent = used; out.remainingPercent = 100 - used; }
     if (plan) out.planName = plan;
     if (reset) out.resetText = reset;
@@ -71,7 +73,7 @@
     if (typeof topTot === "number" && topTot > 0 && typeof topBal === "number") {
       out.extraRemainingPercent = Math.max(0, Math.min(100, Math.round((topBal / topTot) * 100)));
     }
-    return used !== null || plan ? out : null;
+    return used !== null || plan || kind ? out : null;
   }
 
   async function findActionId() {

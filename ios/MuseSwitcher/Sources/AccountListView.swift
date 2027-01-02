@@ -210,7 +210,7 @@ struct AccountRow: View {
                 Text("剩餘 \(rem)%")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(rem <= 10 ? .red : (rem <= 30 ? .orange : .green))
-                if let plan = account.quota?.planName, !plan.isEmpty {
+                if let plan = account.quota?.displayPlan {
                     Text(plan).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
             }

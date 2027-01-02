@@ -17,6 +17,8 @@ struct UpdateInfo: Codable, Identifiable, Equatable {
 final class UpdateChecker: ObservableObject {
     static let manifestURL = URL(string: "https://raw.githubusercontent.com/ccwu0918/muse-switcher/ios-builds/latest.json")!
     static let releasesPage = URL(string: "https://github.com/ccwu0918/muse-switcher/tree/ios-builds")!
+    /// AltStore-format source: add it in SideStore or AltStore to get one-tap updates there.
+    static let sideStoreSource = "https://raw.githubusercontent.com/ccwu0918/muse-switcher/ios-builds/source.json"
 
     @Published var available: UpdateInfo?
     @Published private(set) var checking = false

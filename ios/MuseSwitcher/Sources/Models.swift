@@ -18,9 +18,26 @@ struct QuotaInfo: Codable, Equatable, Hashable {
     var planName: String?
     var extraRemainingPercent: Int?
     var updatedAtMs: Int64 = 0
+    /// FREE, PAID or UNLIMITED as Muse reports it, so the app can name the plan in its
+    /// own language instead of the language Muse happened to answer in.
+    var planKind: String?
 
     enum CodingKeys: String, CodingKey {
-        case usedPercent, remainingPercent, resetText, planName, extraRemainingPercent, updatedAtMs
+        case usedPercent, remainingPercent, resetText, planName, extraRemainingPercent, updatedAtMs, planKind
+    }
+
+    private static let freeLabels: Set<String> = ["免費方案", "免费方案", "免費版", "免费版", "free plan", "free"]
+    private static let paidLabels: Set<String> = ["付費方案", "付费方案", "訂閱版", "订阅版", "paid plan", "paid", "subscription"]
+
+    /// Plan name in the app's language. Muse's generic labels ("Free plan", 免費方案…)
+    /// become the app's own wording; a specific tier name is shown as Muse gives it.
+    var displayPlan: String? {
+        let raw = (planName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = raw.lowercased()
+        if planKind == "FREE" || Self.freeLabels.contains(key) { return String(localized: "免費方案") }
+        if planKind == "UNLIMITED" && raw.isEmpty { return String(localized: "無限制方案") }
+        if Self.paidLabels.contains(key) || (planKind == "PAID" && raw.isEmpty) { return String(localized: "付費方案") }
+        return raw.isEmpty ? nil : raw
     }
 
     init() {}
@@ -33,6 +50,7 @@ struct QuotaInfo: Codable, Equatable, Hashable {
         planName = c.value(.planName, nil as String?)
         extraRemainingPercent = c.value(.extraRemainingPercent, nil as Int?)
         updatedAtMs = c.value(.updatedAtMs, Int64(0))
+        planKind = c.value(.planKind, nil as String?)
     }
 }
 
