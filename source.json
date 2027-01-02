@@ -18,6 +18,17 @@
    "versions": [
     {
      "version": "1.9.14",
+     "buildVersion": "20",
+     "marketingVersion": "1.9.14 (20)",
+     "date": "2027-01-02T19:10:00+08:00",
+     "localizedDescription": "新增連線檢查：連不上 Muse（api.muse.ai）時顯示提示，並暫停所有帳號的批次任務、巡檢、額度查詢與網頁載入；按「重新檢查」恢復。",
+     "downloadURL": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build20-unsigned.ipa",
+     "size": 1701120,
+     "sha256": "06400c7b886b74814bf976c69d7c6d07f0120dd1dba557e8680bf641c6108d98",
+     "minOSVersion": "17.0"
+    },
+    {
+     "version": "1.9.14",
      "buildVersion": "19",
      "marketingVersion": "1.9.14 (19)",
      "date": "2027-01-02T18:15:00+08:00",

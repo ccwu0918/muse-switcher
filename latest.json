@@ -1,7 +1,7 @@
 {
  "version": "1.9.14",
- "build": 19,
- "url": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build19-unsigned.ipa",
- "sha256": "5b40b025cd09d82f9e0dc4676dbf47c4d805bebc819597e02934a9fbf7cb0c1c",
- "notes": "工作內容新增「複製提示詞」；佇列為空按「開始執行」或未輸入提示詞按「加入佇列」時會提示；使用說明新增批次任務頁面與設定的說明。"
+ "build": 20,
+ "url": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build20-unsigned.ipa",
+ "sha256": "06400c7b886b74814bf976c69d7c6d07f0120dd1dba557e8680bf641c6108d98",
+ "notes": "新增連線檢查：連不上 Muse（api.muse.ai）時顯示提示，並暫停所有帳號的批次任務、巡檢、額度查詢與網頁載入；按「重新檢查」恢復。"
 }
