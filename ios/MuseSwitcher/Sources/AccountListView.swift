@@ -213,6 +213,9 @@ struct AccountRow: View {
                 if let plan = account.quota?.displayPlan {
                     Text(plan).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
+                if let reset = account.quota?.displayReset {
+                    Text(reset).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
         } else {
             Text("額度未知").font(.caption2).foregroundStyle(.secondary)

@@ -333,3 +333,4 @@
 "無限制方案" = "Unlimited plan";
 "已複製來源網址；在 SideStore 或 AltStore 的「來源」按＋貼上即可" = "Source address copied. In SideStore or AltStore, open Sources, tap + and paste it";
 "複製 SideStore／AltStore 來源網址" = "Copy SideStore / AltStore source address";
+"%@ 重置" = "resets %@";

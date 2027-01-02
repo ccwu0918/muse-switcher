@@ -21,9 +21,22 @@ struct QuotaInfo: Codable, Equatable, Hashable {
     /// FREE, PAID or UNLIMITED as Muse reports it, so the app can name the plan in its
     /// own language instead of the language Muse happened to answer in.
     var planKind: String?
+    /// When Muse resets the quota (epoch ms), shown in the app's own date format.
+    var resetsAtMs: Int64?
 
     enum CodingKeys: String, CodingKey {
-        case usedPercent, remainingPercent, resetText, planName, extraRemainingPercent, updatedAtMs, planKind
+        case usedPercent, remainingPercent, resetText, planName, extraRemainingPercent, updatedAtMs, planKind, resetsAtMs
+    }
+
+    /// "1/5 重置" / "resets 1/5" in the app's language; nil when the date is unknown or past.
+    var displayReset: String? {
+        guard let ms = resetsAtMs, ms > nowMs() - 3600_000 else { return nil }
+        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
+        let f = DateFormatter()
+        f.locale = Locale(identifier: Bundle.main.preferredLocalizations.first ?? "en")
+        f.setLocalizedDateFormatFromTemplate("Md")
+        let day = f.string(from: date)
+        return String(localized: "\(day) 重置")
     }
 
     private static let freeLabels: Set<String> = ["免費方案", "免费方案", "免費版", "免费版", "free plan", "free"]
@@ -51,6 +64,7 @@ struct QuotaInfo: Codable, Equatable, Hashable {
         extraRemainingPercent = c.value(.extraRemainingPercent, nil as Int?)
         updatedAtMs = c.value(.updatedAtMs, Int64(0))
         planKind = c.value(.planKind, nil as String?)
+        resetsAtMs = c.value(.resetsAtMs, nil as Int64?)
     }
 }
 
