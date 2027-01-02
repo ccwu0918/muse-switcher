@@ -38,6 +38,7 @@ struct RootView: View {
             if store.state.settings.darkMode == "system" { pool.applyDarkModeToAll() }
         }
         .toastOverlay(store)
+        .connectivityAlert(store.reach)
         .alert(item: $updates.available) { info in
             Alert(
                 title: Text("有新版本：\(info.version)（build \(info.build)）"),

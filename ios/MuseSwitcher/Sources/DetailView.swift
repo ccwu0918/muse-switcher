@@ -12,9 +12,12 @@ struct DetailView: View {
                     .id(acc.id)
                     .ignoresSafeArea(edges: .bottom)
                     .overlay(alignment: .top) {
-                        if pool.isLoading {
-                            ProgressView(value: pool.progress)
-                                .progressViewStyle(.linear)
+                        VStack(spacing: 0) {
+                            if pool.isLoading {
+                                ProgressView(value: pool.progress)
+                                    .progressViewStyle(.linear)
+                            }
+                            ConnectivityBanner()
                         }
                     }
                     .navigationTitle(acc.alias)

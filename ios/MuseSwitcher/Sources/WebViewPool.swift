@@ -150,7 +150,15 @@ final class WebViewPool: NSObject, ObservableObject {
         park.addSubview(wv)
     }
 
+    /// False while Muse is unreachable (see ConnectivityGuard): nothing loads or probes then.
+    private var allowed: Bool { !(store?.reach.isPaused ?? false) }
+
+    func stopAllLoading() {
+        for wv in views.values { wv.stopLoading() }
+    }
+
     func webView(for account: AccountRecord, load: Bool) -> WKWebView {
+        let load = load && allowed
         if let wv = views[account.id] {
             touch(account.id)
             if load, wv.url == nil, !wv.isLoading { wv.load(URLRequest(url: Self.museHome)) }
@@ -170,7 +178,7 @@ final class WebViewPool: NSObject, ObservableObject {
 
     /// Asks the page to fetch its own subscription usage (see ios_quota_probe.js).
     func probeQuota(accountId: String, force: Bool = false) {
-        guard let wv = views[accountId], Self.isMuse(wv.url), !wv.isLoading else { return }
+        guard allowed, let wv = views[accountId], Self.isMuse(wv.url), !wv.isLoading else { return }
         if !force, let last = lastQuotaProbe[accountId], Date().timeIntervalSince(last) < 120 { return }
         lastQuotaProbe[accountId] = Date()
         wv.evaluateJavaScript("(function(){ try { if (typeof window.__museIosProbeQuota === 'function') window.__museIosProbeQuota(); } catch(_) {} return true; })()")
@@ -353,7 +361,7 @@ final class WebViewPool: NSObject, ObservableObject {
 
     /// Opens a Muse address (a saved conversation) in the account's page.
     func load(_ account: AccountRecord, url: URL) {
-        guard Self.isMuse(url) else { return }
+        guard Self.isMuse(url), allowed else { return }
         webView(for: account, load: false).load(URLRequest(url: url))
     }
 
@@ -366,6 +374,7 @@ final class WebViewPool: NSObject, ObservableObject {
     }
 
     func loadHome(_ account: AccountRecord) {
+        guard allowed else { return }
         webView(for: account, load: false).load(URLRequest(url: Self.museHome))
     }
 

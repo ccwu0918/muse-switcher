@@ -22,6 +22,9 @@ struct BatchView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if store.reach.isPaused {
+                    Section { ConnectivityBanner().listRowInsets(EdgeInsets()).listRowBackground(Color.clear) }
+                }
                 Section {
                     Text("把多筆提示詞排入佇列，自動分派給選定的帳號（額度最多的優先），等每筆回覆完成後記錄結果。執行期間請讓 App 留在前景，螢幕會保持開啟；App 進入背景時任務會自動暫停。")
                         .font(.footnote)
@@ -122,7 +125,7 @@ struct BatchView: View {
                     } else {
                         Button {
                             if jobs.contains(where: { $0.status == .pending || $0.status == .running || $0.status == .waitingApproval }) {
-                                batch.start()
+                                Task { await batch.startChecked() }
                             } else {
                                 notice = String(localized: "佇列裡沒有待執行的工作。請先在上方「新增工作」輸入提示詞，按「加入佇列」指派新的任務，再按「開始執行」。")
                             }
@@ -177,6 +180,7 @@ struct BatchView: View {
             .toastOverlay(store)
             .scrollDismissesKeyboard(.interactively)
             .sheet(item: $exportFile) { f in ActivityView(items: [f.url]) }
+            .connectivityAlert(store.reach)
             .alert("提示", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
                 Button("知道了", role: .cancel) { notice = nil }
             } message: {

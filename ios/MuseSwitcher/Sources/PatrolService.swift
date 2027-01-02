@@ -125,6 +125,11 @@ final class PatrolService: ObservableObject {
 
     private func patrol(reason: Reason) async -> PatrolResult {
         guard let store else { return PatrolResult() }
+        // Don't open every account when Muse can't be reached (see ConnectivityGuard).
+        guard await store.reach.check() == .reachable else {
+            if reason == .manual { store.reach.showAlert = true }
+            return PatrolResult()
+        }
         var result = PatrolResult()
         isPatrolling = true
         defer {

@@ -13,7 +13,7 @@ struct AccountListView: View {
     @State private var confirmSignOut: AccountRecord?
     @State private var showHelp = false
     // Bumped when the guide gains new sections, so it opens once after the update.
-    @AppStorage("seenListHelp.v18") private var seenListHelp = false
+    @AppStorage("seenListHelp.v20") private var seenListHelp = false
 
     private var filtered: [AccountRecord] {
         let q = search.trimmingCharacters(in: .whitespaces).lowercased()
@@ -29,6 +29,7 @@ struct AccountListView: View {
     /// Labeled buttons, spread across the width so each has a large, separate tap area.
     private var bottomBar: some View {
         VStack(spacing: 0) {
+            ConnectivityBanner()
             if patrol.isPatrolling || batch.isRunning {
                 VStack(spacing: 2) {
                     if patrol.isPatrolling { Text(patrol.progressText) }
@@ -277,6 +278,7 @@ struct ListHelpSheet: View {
                     HelpRow(icon: "square.and.arrow.up", title: "匯出結果", text: "存成 Markdown 檔並同時複製文字，可直接貼到 LINE 等 App。")
                 }
                 Section("設定") {
+                    HelpRow(icon: "network", title: "連線檢查", text: "開始任務、巡檢前與 App 啟動時，會先檢查能否連到 Muse。連不上時（例如所在地區未開放 Muse）會顯示紅色提示並暫停所有帳號的任務、巡檢與額度查詢，按「重新檢查」恢復。")
                     HelpRow(icon: "arrow.down.circle", title: "檢查更新", text: "有新版本時會顯示「下載 build N」；按下會用 Safari 下載，並同時複製下載連結。")
                     HelpRow(icon: "calendar", title: "額度重置日期", text: "帳號清單在額度後方顯示 Muse 的重置日期，例如 2027/01/07 重置。")
                 }

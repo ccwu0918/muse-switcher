@@ -14,6 +14,7 @@ final class AppStore: ObservableObject {
     let batch = BatchRunner()
     let patrol = PatrolService()
     let updates = UpdateChecker()
+    let reach = ConnectivityGuard()
     /// True only when the app is really in the background (not for a screenshot or Control Center).
     var appInBackground = false {
         didSet { if appInBackground != oldValue { batch.backgroundChanged(appInBackground) } }
@@ -21,8 +22,9 @@ final class AppStore: ObservableObject {
 
     var appIsActive = true {
         didSet {
-            if appIsActive && !oldValue, let id = state.activeAccountId {
-                pool.probeQuota(accountId: id, force: true)
+            if appIsActive && !oldValue {
+                Task { await reach.check() }
+                if let id = state.activeAccountId { pool.probeQuota(accountId: id, force: true) }
             }
             if appIsActive != oldValue {
                 patrol.appActiveChanged(appIsActive)
@@ -55,6 +57,17 @@ final class AppStore: ObservableObject {
         patrol.store = self
         pool.setActive(state.activeAccountId)
         patrol.configure()
+        reach.onBlocked = { [weak self] in self?.pauseForConnectivity() }
+        Task { await reach.check() }
+    }
+
+    /// Muse can't be reached: stop everything that contacts it, so several accounts don't
+    /// keep failing at once. Nothing resumes by itself; the user starts it again.
+    func pauseForConnectivity() {
+        if batch.isRunning { batch.stop() }
+        patrol.cancel()
+        pool.stopAllLoading()
+        notify(title: String(localized: "無法連線到 Muse"), body: reach.message)
     }
 
     /// Lets the batch runner and patrol change persisted state through the store.

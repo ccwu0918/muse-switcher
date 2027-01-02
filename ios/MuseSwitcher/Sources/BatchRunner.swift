@@ -156,8 +156,26 @@ final class BatchRunner: ObservableObject {
 
     // MARK: - Run / stop
 
+    /// Checks that Muse is reachable first (see ConnectivityGuard), then starts.
+    func startChecked() async {
+        guard let store else { return }
+        statusLine = String(localized: "正在檢查 Muse 連線…")
+        let st = await store.reach.check()
+        guard st == .reachable else {
+            statusLine = String(localized: "無法連線到 Muse，已暫停")
+            store.reach.showAlert = true
+            return
+        }
+        statusLine = ""
+        start()
+    }
+
     func start() {
         guard let store, !isRunning else { return }
+        guard !store.reach.isPaused else {
+            statusLine = String(localized: "無法連線到 Muse，已暫停")
+            return
+        }
         let hasPending = store.state.batchJobs.contains { $0.status == .pending || $0.status == .running || $0.status == .waitingApproval }
         guard hasPending else {
             store.show(String(localized: "佇列裡沒有等待中的工作"))

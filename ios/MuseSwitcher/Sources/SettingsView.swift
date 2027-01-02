@@ -89,6 +89,7 @@ struct SettingsView: View {
             browsingSection
             backupSection
             webDavSection
+            ConnectivitySection()
             aboutSection
         }
     }
@@ -561,6 +562,40 @@ struct AutoApproveLogView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
             }
+        }
+    }
+}
+
+/// Whether Muse can be reached from this network, and a button to check again.
+private struct ConnectivitySection: View {
+    @EnvironmentObject var reach: ConnectivityGuard
+
+    var body: some View {
+        Section {
+            LabeledContent("Muse 連線", value: statusText)
+            if let at = reach.lastCheckedAt {
+                LabeledContent("上次檢查", value: at.formatted(date: .omitted, time: .shortened))
+            }
+            Button {
+                Task { await reach.check() }
+            } label: {
+                Label("重新檢查連線", systemImage: "network")
+            }
+            .disabled(reach.state == .checking)
+        } header: {
+            Text("連線檢查")
+        } footer: {
+            Text("App 啟動、回到前景、網路改變，以及開始任務或巡檢前，會先連線 api.muse.ai 檢查。連不上時暫停所有帳號的任務、巡檢、額度查詢與網頁載入，避免大量失敗的連線觸發 Meta 的帳號安全機制。檢查不帶任何帳號資料。")
+        }
+    }
+
+    private var statusText: String {
+        switch reach.state {
+        case .unknown: return String(localized: "尚未檢查")
+        case .checking: return String(localized: "檢查中…")
+        case .reachable: return String(localized: "正常")
+        case .offline: return String(localized: "沒有網路")
+        case .blocked: return String(localized: "無法連線，已暫停")
         }
     }
 }
