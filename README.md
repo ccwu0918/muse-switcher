@@ -1,6 +1,24 @@
 # Muse Switcher iOS 繁中版下載
 
-## 1.9.14（build 9）— 最新
+## 1.9.14（build 10）— 最新
+
+下載：[MuseSwitcher-zh-TW-1.9.14-build10-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build10-unsigned.ipa)
+
+SHA-256：`fbd7614c37a9a35d8f7d9d5652c78a77e27972c72216f240787e132e3c922aac`
+
+更新：
+
+- **不再重送**：已送出的工作會記住帳號與對話網址；暫停後接續時，先開回該對話確認提示詞已經在裡面，再繼續監看回覆。確認不到回覆時標為失敗、請你到帳號內查看，不會自動重送
+- **截圖不再暫停**：截圖、控制中心、通知不算進入背景；真的切到其他 App 時先等約 20 秒，回來就不中斷；暫停後回到 App 會自動繼續
+- 修正「只使用勾選的 N 個帳號」數字多 1（清掉殘留的已刪除帳號）；勾選多個帳號但每筆只派給 1 個時會提示，並可一鍵改用「每個帳號各做一次」
+- 回覆只記錄這筆提示詞之後的內容；工作詳情開啟更快（長回覆先顯示前 2,000 字）；已完成的工作在佇列中直接顯示回覆開頭
+- 內建快捷指令沒改過時會跟著 App 語言顯示
+
+建置：ios 分支 commit c6c9d98，[GitHub Actions 紀錄](https://github.com/ccwu0918/muse-switcher/actions/runs/53240670531)。用同一個 Apple ID 覆蓋安裝可保留資料。
+
+---
+
+## 1.9.14（build 9）
 
 下載：[MuseSwitcher-zh-TW-1.9.14-build9-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build9-unsigned.ipa)
 
