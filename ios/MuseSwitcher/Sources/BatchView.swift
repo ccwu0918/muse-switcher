@@ -13,6 +13,8 @@ struct BatchView: View {
     @State private var repeatCount = 3
     @State private var showing: BatchJob?
     @State private var confirmClear = false
+    /// Why a button did nothing (empty prompt, empty queue), shown as an alert.
+    @State private var notice: String?
 
     private var jobs: [BatchJob] { store.state.batchJobs }
     private var cfg: BatchConfig { store.state.batchConfig }
@@ -62,22 +64,26 @@ struct BatchView: View {
                     if splitMode == AccountRouting.SplitMode.eachAccount.rawValue {
                         let targets = eachAccountTargets
                         Button {
-                            if let prompt = preview.first { batch.enqueueEachAccount(prompt, accounts: targets) }
+                            guard let prompt = preview.first else { notice = Self.emptyPromptNotice; return }
+                            guard !targets.isEmpty else {
+                                notice = String(localized: "沒有可用的帳號。請先登入帳號，或在下方「使用的帳號」勾選已登入的帳號。")
+                                return
+                            }
+                            batch.enqueueEachAccount(prompt, accounts: targets)
                             input = ""
                             hideKeyboard()
                         } label: {
                             Label("加入佇列（\(targets.count) 個帳號各 1 筆）", systemImage: "person.2.circle")
                         }
-                        .disabled(preview.isEmpty || targets.isEmpty)
                     } else {
                         Button {
+                            guard !preview.isEmpty else { notice = Self.emptyPromptNotice; return }
                             batch.enqueue(preview)
                             input = ""
                             hideKeyboard()
                         } label: {
                             Label("加入佇列（\(preview.count) 筆）", systemImage: "plus.circle")
                         }
-                        .disabled(preview.isEmpty)
                     }
                 }
 
@@ -114,10 +120,15 @@ struct BatchView: View {
                             Label("停止任務", systemImage: "stop.circle")
                         }
                     } else {
-                        Button { batch.start() } label: {
+                        Button {
+                            if jobs.contains(where: { $0.status == .pending || $0.status == .running || $0.status == .waitingApproval }) {
+                                batch.start()
+                            } else {
+                                notice = String(localized: "佇列裡沒有待執行的工作。請先在上方「新增工作」輸入提示詞，按「加入佇列」指派新的任務，再按「開始執行」。")
+                            }
+                        } label: {
                             Label("開始執行", systemImage: "play.circle")
                         }
-                        .disabled(!jobs.contains { $0.status == .pending })
                     }
                     if !batch.statusLine.isEmpty {
                         Text(batch.statusLine).font(.footnote).foregroundStyle(.secondary)
@@ -166,6 +177,11 @@ struct BatchView: View {
             .toastOverlay(store)
             .scrollDismissesKeyboard(.interactively)
             .sheet(item: $exportFile) { f in ActivityView(items: [f.url]) }
+            .alert("提示", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+                Button("知道了", role: .cancel) { notice = nil }
+            } message: {
+                Text(notice ?? "")
+            }
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
@@ -328,6 +344,12 @@ private struct JobRow: View {
     }
 }
 
+extension BatchView {
+    static var emptyPromptNotice: String {
+        String(localized: "請先在「新增工作」輸入要交給 Muse 的提示詞（任務內容），再按「加入佇列」。")
+    }
+}
+
 private struct JobDetailView: View {
     let job: BatchJob
     @EnvironmentObject var batch: BatchRunner
@@ -336,6 +358,7 @@ private struct JobDetailView: View {
     @FocusState private var editing: Bool
     @State private var showAll = false
     @State private var newestFirst = true
+    @State private var promptCopied = false
     private static let previewLimit = 1200
 
     /// Paragraphs of the reply, newest first when asked, cut to the preview length.
@@ -368,6 +391,15 @@ private struct JobDetailView: View {
                             .focused($editing)
                     } else {
                         Text(job.prompt).textSelection(.enabled)
+                    }
+                    Button {
+                        let text = editable ? draft : job.prompt
+                        UIPasteboard.general.string = text.isEmpty ? job.prompt : text
+                        promptCopied = true
+                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    } label: {
+                        Label(promptCopied ? "已複製提示詞" : "複製提示詞",
+                              systemImage: promptCopied ? "checkmark" : "doc.on.doc")
                     }
                 } header: {
                     Text("提示詞")

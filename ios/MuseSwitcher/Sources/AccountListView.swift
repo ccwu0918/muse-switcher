@@ -12,7 +12,8 @@ struct AccountListView: View {
     @State private var confirmDelete: AccountRecord?
     @State private var confirmSignOut: AccountRecord?
     @State private var showHelp = false
-    @AppStorage("seenListHelp") private var seenListHelp = false
+    // Bumped when the guide gains new sections, so it opens once after the update.
+    @AppStorage("seenListHelp.v18") private var seenListHelp = false
 
     private var filtered: [AccountRecord] {
         let q = search.trimmingCharacters(in: .whitespaces).lowercased()
@@ -267,6 +268,17 @@ struct ListHelpSheet: View {
                     HelpRow(icon: "bolt.fill", title: "最多額度", text: "切換到目前剩餘額度最多的帳號。")
                     HelpRow(icon: "checklist", title: "巡檢", text: "依序開啟每個帳號，確認是否仍登入並更新額度。巡檢中會變成「停止巡檢」，再按一次即可停止。")
                     HelpRow(icon: "gearshape.2", title: "批次任務", text: "把提示詞排入佇列，自動交給多個帳號執行；也能讓每個帳號各做一次同一件事。")
+                }
+                Section("批次任務頁面") {
+                    HelpRow(icon: "plus.circle", title: "加入佇列", text: "在「新增工作」貼上提示詞，選擇加入方式後按「加入佇列」。沒有輸入內容時會提示你先填寫。")
+                    HelpRow(icon: "play.circle", title: "開始執行", text: "依「分派規則」把佇列中的工作交給帳號執行；佇列沒有待執行的工作時會提示你先加入。")
+                    HelpRow(icon: "doc.text.magnifyingglass", title: "工作內容", text: "點一筆工作可查看狀態與回覆，並可「複製提示詞」「複製回覆」，修改提示詞後重新排入。")
+                    HelpRow(icon: "hand.draw", title: "左滑刪除", text: "在佇列中把工作往左滑出「刪除」，再多滑一點就直接刪除。")
+                    HelpRow(icon: "square.and.arrow.up", title: "匯出結果", text: "存成 Markdown 檔並同時複製文字，可直接貼到 LINE 等 App。")
+                }
+                Section("設定") {
+                    HelpRow(icon: "arrow.down.circle", title: "檢查更新", text: "有新版本時會顯示「下載 build N」；按下會用 Safari 下載，並同時複製下載連結。")
+                    HelpRow(icon: "calendar", title: "額度重置日期", text: "帳號清單在額度後方顯示 Muse 的重置日期，例如 2027/01/07 重置。")
                 }
                 Section("帳號頁面上方") {
                     HelpRow(icon: "chevron.backward", title: "上一頁", text: "回到 Muse 網頁的上一頁。")
