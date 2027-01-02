@@ -393,8 +393,21 @@ struct SettingsView: View {
             if let info = updates.newer {
                 Button {
                     updates.openDownload(info)
+                    store.show(String(localized: "已複製下載連結"))
                 } label: {
                     Label("下載 build \(info.build)", systemImage: "arrow.down.circle")
+                }
+            }
+            if let link = updates.lastDownloadLink {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("下載連結（已複製）").font(.caption).foregroundStyle(.secondary)
+                    Text(link).font(.footnote).textSelection(.enabled)
+                }
+                Button {
+                    UIPasteboard.general.string = link
+                    store.show(String(localized: "已複製下載連結"))
+                } label: {
+                    Label("再次複製連結", systemImage: "doc.on.doc")
                 }
             }
             Button {

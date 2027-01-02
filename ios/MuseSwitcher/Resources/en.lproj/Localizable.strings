@@ -343,3 +343,6 @@
 "Muse 顯示訊息未送達（發生錯誤）" = "Muse says the message wasn't delivered (error)";
 "已複製結果文字，可直接貼到 LINE 等 App" = "Results copied. You can paste them straight into LINE or another app";
 "訊息沒有出現在對話中（Muse 可能還在熱身或連線）" = "The message didn't appear in the chat (Muse may still be warming up or connecting)";
+"已複製下載連結" = "Download link copied";
+"下載連結（已複製）" = "Download link (copied)";
+"再次複製連結" = "Copy link again";

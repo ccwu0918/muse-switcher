@@ -92,8 +92,14 @@ final class UpdateChecker: ObservableObject {
         available = nil
     }
 
+    /// Link of the last download opened, shown in Settings so it can be copied again.
+    @Published private(set) var lastDownloadLink: String?
+
+    /// Opens the IPA link in Safari and also copies it, for sideloading tools on a computer.
     func openDownload(_ info: UpdateInfo) {
         if let url = URL(string: info.url), Self.isTrustedDownload(info.url) {
+            UIPasteboard.general.string = info.url
+            lastDownloadLink = info.url
             UIApplication.shared.open(url)
         }
         available = nil
