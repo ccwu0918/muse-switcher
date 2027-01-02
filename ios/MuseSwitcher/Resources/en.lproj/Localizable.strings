@@ -314,3 +314,6 @@
 "已送出，但重新開啟對話時頁面逾時；未重送，請到帳號內查看" = "Sent, but the page timed out when reopening the chat. Not sent again; check it in the account";
 "已送出，待接續確認" = "Sent, waiting to check";
 "提示詞已送出，但沒有偵測到回覆；未重送，請到帳號內查看" = "The prompt was sent but no reply was detected. Not sent again; check it in the account";
+"你勾選了 %lld 個帳號，但目前的加入方式每筆工作只交給其中 1 個帳號。要讓每個帳號都做同一件事，請改用「每個帳號各做一次」。" = "You ticked %lld accounts, but with this option each job goes to only one of them. To have every account do the same thing, use “Each account once”.";
+"改用「每個帳號各做一次」" = "Use “Each account once”";
+"顯示完整回覆（%lld 字）" = "Show full reply (%lld characters)";

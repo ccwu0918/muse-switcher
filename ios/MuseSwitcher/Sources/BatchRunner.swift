@@ -85,6 +85,17 @@ final class BatchRunner: ObservableObject {
         store?.mutate { change(&$0.batchConfig) }
     }
 
+    /// Drops ticked accounts that no longer exist (deleted or re-imported under a new id);
+    /// they made the count wrong and could leave no account to dispatch to.
+    func pruneSelection() {
+        guard let store else { return }
+        let ids = Set(store.state.accounts.map(\.id))
+        let cfg = store.state.batchConfig
+        var seen = Set<String>()
+        let kept = cfg.accountIds.filter { ids.contains($0) && seen.insert($0).inserted }
+        if kept != cfg.accountIds { updateConfig { $0.accountIds = kept } }
+    }
+
     func removeFinished() {
         store?.mutate { $0.batchJobs.removeAll { $0.status == .done || $0.status == .failed } }
     }
@@ -151,6 +162,7 @@ final class BatchRunner: ObservableObject {
                 }
             }
         }
+        pruneSelection()
         store.requestNotificationPermissionIfNeeded()
         pausedByBackground = false
         isRunning = true
@@ -431,7 +443,8 @@ final class BatchRunner: ObservableObject {
         let baseline = (await pool.call(id, "__museIosMessageCount") as? Int) ?? 0
         // A usage-limit notice already on the page (for example "weekly quota used up"
         // while Muse keeps replying from the backup quota) is not a reason to give up.
-        let limitShownBefore = alreadySent || (await pool.call(id, "__museIosLimitHit") as? Bool) == true
+        let limitOnPage = (await pool.call(id, "__museIosLimitHit") as? Bool) == true
+        let limitShownBefore = alreadySent || limitOnPage
 
         if !alreadySent {
             guard await pool.fillComposer(id, text: prompt) else {
@@ -483,7 +496,8 @@ final class BatchRunner: ObservableObject {
             let progressed: Bool
             if alreadySent {
                 // Resumed: done once the last message is a reply, not the prompt itself.
-                progressed = sawWorking || (await pool.call(id, "__museIosLastIsPrompt", prompt) as? Bool) != true
+                let lastIsPrompt = (await pool.call(id, "__museIosLastIsPrompt", prompt) as? Bool) == true
+                progressed = sawWorking || !lastIsPrompt
             } else {
                 let count = (await pool.call(id, "__museIosMessageCount") as? Int) ?? 0
                 progressed = sawWorking || count > baseline
@@ -491,8 +505,7 @@ final class BatchRunner: ObservableObject {
             if progressed {
                 if idleSince == nil { idleSince = Date() }
                 if let s = idleSince, Date().timeIntervalSince(s) >= 5 {
-                    let reply = (await pool.call(id, "__museIosLastReply") as? String) ?? ""
-                    return .done(reply.trimmedReply)
+                    return .done(await replyText(pool, id, prompt))
                 }
             } else if Date().timeIntervalSince(startedAt) > 90 {
                 if alreadySent {
@@ -504,8 +517,17 @@ final class BatchRunner: ObservableObject {
                 return .retryElsewhere(String(localized: "送出後沒有偵測到回覆"), cooldownMs: 5 * 60_000)
             }
         }
-        let partial = (await pool.call(id, "__museIosLastReply") as? String) ?? ""
+        let partial = await replyText(pool, id, prompt)
         return .failed(partial.isEmpty ? String(localized: "等待回覆逾時") : String(localized: "等待回覆逾時（已取得部分內容）"))
+    }
+
+    /// Only this job's reply: the messages after its prompt, not the whole conversation.
+    private func replyText(_ pool: WebViewPool, _ id: String, _ prompt: String) async -> String {
+        if let after = await pool.call(id, "__museIosReplyAfter", prompt) as? String,
+           !after.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return after.trimmedReply
+        }
+        return ((await pool.call(id, "__museIosLastReply") as? String) ?? "").trimmedReply
     }
 
     /// Keeps the conversation's address once Muse moves off the home page, so a paused

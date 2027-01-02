@@ -46,6 +46,15 @@ struct BatchView: View {
                         Stepper("重複 \(repeatCount) 次", value: $repeatCount, in: 1...50)
                     }
                     Text(splitHint).font(.footnote).foregroundStyle(.secondary)
+                    if splitMode != AccountRouting.SplitMode.eachAccount.rawValue && tickedCount >= 2 {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("你勾選了 \(tickedCount) 個帳號，但目前的加入方式每筆工作只交給其中 1 個帳號。要讓每個帳號都做同一件事，請改用「每個帳號各做一次」。")
+                                .font(.footnote)
+                            Button("改用「每個帳號各做一次」") { splitMode = AccountRouting.SplitMode.eachAccount.rawValue }
+                                .font(.footnote.weight(.semibold))
+                        }
+                        .foregroundStyle(.orange)
+                    }
                     let preview = AccountRouting.splitPrompts(input, mode: splitMode, repeatCount: repeatCount)
                     if splitMode == AccountRouting.SplitMode.eachAccount.rawValue {
                         let targets = eachAccountTargets
@@ -81,7 +90,7 @@ struct BatchView: View {
                 } header: {
                     Text("使用的帳號")
                 } footer: {
-                    Text(cfg.accountIds.isEmpty ? String(localized: "未勾選時使用所有已登入的帳號。") : String(localized: "只使用勾選的 \(cfg.accountIds.count) 個帳號。"))
+                    Text(tickedCount == 0 ? String(localized: "未勾選時使用所有已登入的帳號。") : String(localized: "只使用勾選的 \(tickedCount) 個帳號。"))
                 }
 
                 Section("分派規則") {
@@ -147,6 +156,7 @@ struct BatchView: View {
             }
             .toastOverlay(store)
             .navigationTitle("多帳號批次產線")
+            .onAppear { batch.pruneSelection() }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
@@ -159,6 +169,12 @@ struct BatchView: View {
                 Button("清空", role: .destructive) { batch.removeAll() }
             }
         }
+    }
+
+    /// Ticked accounts that still exist.
+    private var tickedCount: Int {
+        let ids = Set(store.accounts.map(\.id))
+        return Set(cfg.accountIds).intersection(ids).count
     }
 
     /// Accounts that get a job in "each account once" mode: the ticked ones, or every signed-in one.
@@ -231,6 +247,13 @@ private struct JobRow: View {
                     }
                 }
                 .font(.caption)
+                if job.status == .done && !job.output.isEmpty {
+                    // A peek at the reply, so finished jobs can be read while others still run.
+                    Text(String(job.output.prefix(160)))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
                 if let err = job.error, job.status != .done {
                     Text(err).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                 }
@@ -271,6 +294,8 @@ private struct JobDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft = ""
     @FocusState private var editing: Bool
+    @State private var showAll = false
+    private static let previewLimit = 2000
 
     private var editable: Bool { job.status != .running && job.status != .waitingApproval }
     private var changed: Bool {
@@ -307,7 +332,13 @@ private struct JobDetailView: View {
                 }
                 if !job.output.isEmpty {
                     Section("回覆") {
-                        Text(job.output).textSelection(.enabled)
+                        // Long text makes the sheet slow to open; show the start until asked.
+                        let long = job.output.count > Self.previewLimit
+                        Text(long && !showAll ? String(job.output.prefix(Self.previewLimit)) + "…" : job.output)
+                            .textSelection(.enabled)
+                        if long && !showAll {
+                            Button("顯示完整回覆（\(job.output.count) 字）") { showAll = true }
+                        }
                         Button { UIPasteboard.general.string = job.output } label: { Label("複製回覆", systemImage: "doc.on.doc") }
                     }
                 }

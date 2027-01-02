@@ -40,6 +40,8 @@ final class AppStore: ObservableObject {
     init() {
         load()
         migrateToTaiwanChinese()
+        let localized = QuickPrompt.localizingBuiltIns(state.settings.quickPrompts)
+        if localized != state.settings.quickPrompts { state.settings.quickPrompts = localized; save() }
         pool.store = self
         DownloadCenter.shared.store = self
         batch.store = self

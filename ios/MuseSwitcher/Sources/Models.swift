@@ -120,6 +120,24 @@ struct QuickPrompt: Codable, Identifiable, Equatable, Hashable {
         try c.encode(content, forKey: .content)
     }
 
+    /// Built-in prompts as first saved in Traditional Chinese. A built-in still equal to
+    /// this was never edited, so it is switched to the app's current language.
+    static let builtInSource: [String: (label: String, content: String)] = [
+        "qp-summary": ("總結重點", "請把以上內容整理成 3～5 條核心結論，以及下一步的行動項目。"),
+        "qp-polish": ("潤飾文字", "請幫我把下面這段文字改寫得更清楚、自然、簡潔："),
+        "qp-translate": ("中英互譯", "請將以下內容自然、道地地翻譯成英文（若原文是英文，則翻譯成台灣用語的繁體中文）："),
+        "qp-review": ("程式碼審查", "請以資深工程師的角度審查以下方案或程式碼，只列出高優先順序的風險與最小幅度的修改建議："),
+    ]
+
+    /// Replaces unedited built-in prompts with the current language's text.
+    static func localizingBuiltIns(_ prompts: [QuickPrompt]) -> [QuickPrompt] {
+        prompts.map { p in
+            guard let src = builtInSource[p.id], p.label == src.label, p.content == src.content,
+                  let fresh = defaults.first(where: { $0.id == p.id }) else { return p }
+            return fresh
+        }
+    }
+
     static let defaults: [QuickPrompt] = [
         QuickPrompt(id: "qp-summary", label: String(localized: "總結重點"), content: String(localized: "請把以上內容整理成 3～5 條核心結論，以及下一步的行動項目。")),
         QuickPrompt(id: "qp-polish", label: String(localized: "潤飾文字"), content: String(localized: "請幫我把下面這段文字改寫得更清楚、自然、簡潔：")),

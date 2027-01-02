@@ -88,17 +88,43 @@
     return 0;
   };
 
+  /** Message blocks that don't contain another block of the same kind, so a wrapper
+   * around the whole conversation is never taken for one message. */
+  function leafMessages() {
+    const sels = ['[data-message-author-role]', '[data-testid*="message" i]', 'article'];
+    for (const s of sels) {
+      const els = Array.from(document.querySelectorAll(s))
+        .filter((el) => !el.querySelector(s) && (el.innerText || el.textContent || "").trim());
+      if (els.length) return els;
+    }
+    return [];
+  }
+
+  /** The messages after this prompt (the reply to it), capped; "" when the prompt is not found. */
+  window.__museIosReplyAfter = function (prompt) {
+    try {
+      const needle = String(prompt || "").replace(/\s+/g, "").slice(0, 80);
+      if (needle.length < 4) return "";
+      const els = leafMessages();
+      let at = -1;
+      for (let i = els.length - 1; i >= 0; i--) {
+        if (String(els[i].innerText || els[i].textContent || "").replace(/\s+/g, "").indexOf(needle) >= 0) { at = i; break; }
+      }
+      if (at < 0) return "";
+      return els.slice(at + 1).map((el) => String(el.innerText || el.textContent || "").trim())
+        .filter(Boolean).join("\n\n").slice(0, 12000);
+    } catch (_) {
+      return "";
+    }
+  };
+
   /** Text of the last message block (the reply), capped. */
   window.__museIosLastReply = function () {
     try {
-      const sels = [
-        '[data-message-author-role="assistant"]', '[data-testid*="message" i]',
-        '[data-message-author-role]', 'article'
-      ];
-      for (const s of sels) {
-        const els = Array.from(document.querySelectorAll(s)).filter((el) => (el.innerText || el.textContent || "").trim());
-        if (els.length) return String(els[els.length - 1].innerText || els[els.length - 1].textContent || "").trim().slice(0, 20000);
-      }
+      const mine = Array.from(document.querySelectorAll('[data-message-author-role="assistant"]'))
+        .filter((el) => (el.innerText || el.textContent || "").trim());
+      const els = mine.length ? mine : leafMessages();
+      if (els.length) return String(els[els.length - 1].innerText || els[els.length - 1].textContent || "").trim().slice(0, 12000);
       if (typeof window.__museExtractTranscript === "function") {
         const t = String(window.__museExtractTranscript() || "");
         const parts = t.split("\n\n---\n\n");
