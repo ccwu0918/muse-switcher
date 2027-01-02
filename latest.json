@@ -1,0 +1,7 @@
+{
+ "version": "1.9.14",
+ "build": 11,
+ "url": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build11-unsigned.ipa",
+ "sha256": "abd0dd7c068fb557802d3b130c6fc42a326e4effbd85bd976c325f1f2f49ba0d",
+ "notes": "快捷指令跟著 App 語言；版本顯示 build 編號；新增自動檢查更新。Quick prompts follow the app language; build number in About; automatic update check."
+}
