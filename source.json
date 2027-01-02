@@ -18,6 +18,17 @@
    "versions": [
     {
      "version": "1.9.14",
+     "buildVersion": "13",
+     "marketingVersion": "1.9.14 (13)",
+     "date": "2027-01-02T13:35:00+08:00",
+     "localizedDescription": "帳號清單在剩餘額度與方案後方顯示 Meta Muse 的額度重置日期（例如「1/5 重置」），日期格式跟著 App 語言。",
+     "downloadURL": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build13-unsigned.ipa",
+     "size": 1618019,
+     "sha256": "61692b5e029d6851e036ab6a7372f23a449040a41dd84c218d54bc561bdc29aa",
+     "minOSVersion": "17.0"
+    },
+    {
+     "version": "1.9.14",
      "buildVersion": "12",
      "marketingVersion": "1.9.14 (12)",
      "date": "2027-01-02T13:10:00+08:00",

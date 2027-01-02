@@ -1,7 +1,7 @@
 {
  "version": "1.9.14",
- "build": 12,
- "url": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build12-unsigned.ipa",
- "sha256": "4227b51a6d8b2a51171e7adaf0ecd42bc6090a20a8ea426fdcb583224ba6a036",
- "notes": "批次產線加入工作後收起鍵盤；回覆只記錄這次提示詞之後的內容；加入新工作時可自動清除已完成的工作；左滑到底直接刪除；方案名稱跟著 App 語言；可加入 SideStore／AltStore 來源。"
+ "build": 13,
+ "url": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build13-unsigned.ipa",
+ "sha256": "61692b5e029d6851e036ab6a7372f23a449040a41dd84c218d54bc561bdc29aa",
+ "notes": "帳號清單在剩餘額度與方案後方顯示 Meta Muse 的額度重置日期（例如「1/5 重置」），日期格式跟著 App 語言。"
 }

@@ -1,6 +1,22 @@
 # Muse Switcher iOS 繁中版下載
 
-## 1.9.14（build 12）— 最新
+## 1.9.14（build 13）— 最新
+
+下載：[MuseSwitcher-zh-TW-1.9.14-build13-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build13-unsigned.ipa)
+
+SHA-256：`61692b5e029d6851e036ab6a7372f23a449040a41dd84c218d54bc561bdc29aa`
+
+SideStore／AltStore 來源：`https://raw.githubusercontent.com/ccwu0918/muse-switcher/ios-builds/source.json`
+
+更新：
+
+- 帳號清單在剩餘額度與方案後方顯示 Meta Muse 的額度重置日期，例如「1/5 重置」／「resets 1/5」，日期格式跟著 App 語言；日期已過時不顯示
+
+建置：ios 分支 commit 7a1de5f，[GitHub Actions 紀錄](https://github.com/ccwu0918/muse-switcher/actions/runs/53252587037)。用同一個 Apple ID 覆蓋安裝可保留資料。
+
+---
+
+## 1.9.14（build 12）
 
 下載：[MuseSwitcher-zh-TW-1.9.14-build12-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build12-unsigned.ipa)
 
