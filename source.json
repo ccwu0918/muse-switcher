@@ -18,6 +18,17 @@
    "versions": [
     {
      "version": "1.9.14",
+     "buildVersion": "16",
+     "marketingVersion": "1.9.14 (16)",
+     "date": "2027-01-02T14:45:00+08:00",
+     "localizedDescription": "修正方案名稱與重置日期有時消失；重置日期加上西元年並以強調色顯示。包含 build 15 的鍵盤、左滑刪除與回覆修正。",
+     "downloadURL": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build16-unsigned.ipa",
+     "size": 1642892,
+     "sha256": "45eadd414262e8ba18e4b1f3e6018ff485b239161b38d5f03f95e33ad76525fe",
+     "minOSVersion": "17.0"
+    },
+    {
+     "version": "1.9.14",
      "buildVersion": "15",
      "marketingVersion": "1.9.14 (15)",
      "date": "2027-01-02T14:25:00+08:00",
