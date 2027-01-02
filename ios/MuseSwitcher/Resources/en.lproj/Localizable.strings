@@ -25,8 +25,8 @@
 "設定" = "Settings";
 "切換到額度最多的帳號" = "Switch to the account with the most quota";
 "立即巡檢所有帳號" = "Check all accounts now";
-"多帳號批次產線" = "Multi-account batch";
-"批次產線：%@" = "Batch: %@";
+"多帳號批次任務" = "Multi-account batch";
+"批次任務：%@" = "Batch: %@";
 "確定刪除這個帳號？" = "Delete this account?";
 "刪除「%@」及其登入資料" = "Delete “%@” and its sign-in data";
 "這台裝置上這個帳號的 Cookie 與網站資料會一併刪除，Meta 帳號本身不受影響。" = "This account's cookies and website data on this device will be deleted. Your Meta account itself is not affected.";
@@ -76,20 +76,20 @@
 "已加入 %lld 筆工作" = "Added %lld jobs";
 "已為 %lld 個帳號各加入 1 筆工作" = "Added 1 job for each of %lld accounts";
 "已更新工作內容" = "Job updated";
-"# Muse 批次產線結果\n\n" = "# Muse batch results\n\n";
+"# Muse 批次任務結果\n\n" = "# Muse batch results\n\n";
 "## %lld. %@（%@）\n\n" = "## %lld. %@ (%@)\n\n";
 "**提示詞**\n\n%@\n\n" = "**Prompt**\n\n%@\n\n";
 "**回覆**\n\n%@\n\n" = "**Reply**\n\n%@\n\n";
 "未知" = "Unknown";
 "**錯誤**：%@\n\n" = "**Error**: %@\n\n";
 "佇列裡沒有等待中的工作" = "No jobs waiting in the queue";
-"產線執行中" = "Batch running";
+"任務執行中" = "Batch running";
 "已停止" = "Stopped";
-"批次產線已暫停" = "Batch paused";
-"App 進入背景，產線已停止；回到 App 後按「開始」即可繼續。" = "The app went to the background, so the batch stopped. Come back to the app and tap Start to continue.";
+"批次任務已暫停" = "Batch paused";
+"App 進入背景，任務已停止；回到 App 後按「開始」即可繼續。" = "The app went to the background, so the batch stopped. Come back to the app and tap Start to continue.";
 "執行中 %lld 筆，等待 %lld 筆" = "%lld running, %lld waiting";
 "完成：成功 %lld 筆，失敗 %lld 筆" = "Finished: %lld succeeded, %lld failed";
-"批次產線已完成" = "Batch finished";
+"批次任務已完成" = "Batch finished";
 "成功 %lld 筆，失敗 %lld 筆。" = "%lld succeeded, %lld failed.";
 "「%@」無法執行（已登出或額度低於門檻）" = "“%@” can't run it (signed out or quota below the limit)";
 "沒有可用的帳號（都已登出、額度低於門檻或都試過了）" = "No account available (all signed out, below the quota limit, or already tried)";
@@ -106,7 +106,7 @@
 "送出後沒有偵測到回覆" = "No reply detected after sending";
 "等待回覆逾時" = "Timed out waiting for the reply";
 "等待回覆逾時（已取得部分內容）" = "Timed out waiting for the reply (partial reply saved)";
-"把多筆提示詞排入佇列，自動分派給選定的帳號（額度最多的優先），等每筆回覆完成後記錄結果。執行期間請讓 App 留在前景，螢幕會保持開啟；App 進入背景時產線會自動暫停。" = "Queue up prompts and hand them out to the selected accounts automatically (most quota first), saving each reply when it finishes. Keep the app in the foreground while it runs; the screen stays on. The batch pauses when the app goes to the background.";
+"把多筆提示詞排入佇列，自動分派給選定的帳號（額度最多的優先），等每筆回覆完成後記錄結果。執行期間請讓 App 留在前景，螢幕會保持開啟；App 進入背景時任務會自動暫停。" = "Queue up prompts and hand them out to the selected accounts automatically (most quota first), saving each reply when it finishes. Keep the app in the foreground while it runs; the screen stays on. The batch pauses when the app goes to the background.";
 "新增工作" = "Add jobs";
 "貼上提示詞…" = "Paste prompts…";
 "加入方式" = "How to add";
@@ -127,12 +127,12 @@
 "同一帳號間隔 %lld 分鐘" = "Wait %lld min between jobs on one account";
 "單筆逾時 %lld 分鐘" = "Time out a job after %lld min";
 "每筆開新對話" = "New chat for each job";
-"停止產線" = "Stop batch";
+"停止任務" = "Stop batch";
 "開始執行" = "Start";
 "佇列是空的" = "The queue is empty";
 "佇列（%lld）" = "Queue (%lld)";
 "完成 %lld・失敗 %lld" = "%lld done · %lld failed";
-"Muse 批次產線結果" = "Muse batch results";
+"Muse 批次任務結果" = "Muse batch results";
 "匯出結果（Markdown）" = "Export results (Markdown)";
 "重試失敗的工作" = "Retry failed jobs";
 "移除已完成與失敗的工作" = "Remove finished and failed jobs";
@@ -228,7 +228,7 @@
 "自動核准紀錄" = "Auto-approve log";
 "%lld 筆" = "%lld entries";
 "自動核准" = "Auto-approve";
-"開啟後，Muse 跳出「允許 Muse 使用工具」之類的確認時會自動按下允許，讓長時間工作與批次產線不必等你點選。刪除帳號、付款、登出、修改密碼與 rm -rf、DROP TABLE 等破壞性操作一律不會自動核准（除非另外開啟最後一項）。預設關閉；每次自動核准都會留下紀錄。" = "When on, Muse prompts such as “Allow Muse to use tools” are approved automatically, so long tasks and batches don't wait for you. Deleting accounts, payments, signing out, changing passwords and destructive operations such as rm -rf or DROP TABLE are never approved automatically (unless you turn on the last option). Off by default; every automatic approval is logged.";
+"開啟後，Muse 跳出「允許 Muse 使用工具」之類的確認時會自動按下允許，讓長時間工作與批次任務不必等你點選。刪除帳號、付款、登出、修改密碼與 rm -rf、DROP TABLE 等破壞性操作一律不會自動核准（除非另外開啟最後一項）。預設關閉；每次自動核准都會留下紀錄。" = "When on, Muse prompts such as “Allow Muse to use tools” are approved automatically, so long tasks and batches don't wait for you. Deleting accounts, payments, signing out, changing passwords and destructive operations such as rm -rf or DROP TABLE are never approved automatically (unless you turn on the last option). Off by default; every automatic approval is logged.";
 "開啟自動核准？" = "Turn on auto-approve?";
 "開啟" = "Turn on";
 "Muse 要求使用工具（例如連線、讀寫檔案、執行程式）時，App 會替你按下允許。只在你信任這些對話的內容時開啟。" = "When Muse asks to use a tool (such as going online, reading or writing files, or running programs), the app taps Allow for you. Only turn this on if you trust what these conversations contain.";
@@ -243,7 +243,7 @@
 "App 在背景時也嘗試巡檢" = "Also try checking while the app is in the background";
 "上次巡檢" = "Last check";
 "背景巡檢" = "Account checks";
-"巡檢會依序開啟每個已登入的帳號，確認登入狀態並更新額度；發現帳號被登出或額度低於批次產線的門檻時會通知你。背景巡檢由 iOS 決定執行時機（可能數小時一次，低電量模式或很少開啟 App 時可能不執行），每次只檢查最久沒更新的 2 個帳號。" = "A check opens each signed-in account in turn to confirm it is signed in and refresh its quota, and notifies you if an account was signed out or its quota is below the batch limit. iOS decides when background checks run (maybe once every few hours, or not at all in Low Power Mode or if you rarely open the app), and each one checks only the 2 accounts updated longest ago.";
+"巡檢會依序開啟每個已登入的帳號，確認登入狀態並更新額度；發現帳號被登出或額度低於批次任務的門檻時會通知你。背景巡檢由 iOS 決定執行時機（可能數小時一次，低電量模式或很少開啟 App 時可能不執行），每次只檢查最久沒更新的 2 個帳號。" = "A check opens each signed-in account in turn to confirm it is signed in and refresh its quota, and notifies you if an account was signed out or its quota is below the batch limit. iOS decides when background checks run (maybe once every few hours, or not at all in Low Power Mode or if you rarely open the app), and each one checks only the 2 accounts updated longest ago.";
 "新增快捷指令" = "Add quick prompt";
 "恢復預設快捷指令" = "Restore default quick prompts";
 "將快捷指令轉為臺灣繁體中文" = "Convert quick prompts to Taiwan Traditional Chinese";
@@ -300,7 +300,7 @@
 "帳號清單下方" = "Bottom of the account list";
 "帳號頁面上方" = "Top of an account page";
 "快捷指令、跨帳號接續對話、切換到額度最多的帳號。" = "Quick prompts, continue on another account, switch to the account with the most quota.";
-"批次產線" = "Batch";
+"批次任務" = "Batch";
 "批次執行中" = "Batch running";
 "把提示詞排入佇列，自動交給多個帳號執行；也能讓每個帳號各做一次同一件事。" = "Queues prompts and hands them to several accounts automatically; it can also have every account do the same thing once.";
 "最多額度" = "Most quota";
@@ -309,8 +309,8 @@
 "重新載入目前的 Muse 網頁。" = "Reloads the current Muse page.";
 "「%@」%@" = "“%@” %@";
 "所有帳號都試過了：%@" = "Every account was tried: %@";
-"App 在背景，產線已暫停；回到 App 會自動繼續，已送出的工作不會重送。" = "The app is in the background, so the batch paused. It continues by itself when you return; prompts already sent won't be sent again.";
-"已回到 App，批次產線自動繼續；已送出的工作只會接續確認，不會重送" = "Back in the app: the batch continues. Prompts already sent are only checked, not sent again";
+"App 在背景，任務已暫停；回到 App 會自動繼續，已送出的工作不會重送。" = "The app is in the background, so the batch paused. It continues by itself when you return; prompts already sent won't be sent again.";
+"已回到 App，批次任務自動繼續；已送出的工作只會接續確認，不會重送" = "Back in the app: the batch continues. Prompts already sent are only checked, not sent again";
 "已送出，但重新開啟對話時頁面逾時；未重送，請到帳號內查看" = "Sent, but the page timed out when reopening the chat. Not sent again; check it in the account";
 "已送出，待接續確認" = "Sent, waiting to check";
 "提示詞已送出，但沒有偵測到回覆；未重送，請到帳號內查看" = "The prompt was sent but no reply was detected. Not sent again; check it in the account";
@@ -339,3 +339,7 @@
 "順序" = "Order";
 "最新在上" = "Newest first";
 "原始順序" = "Original order";
+
+"Muse 顯示訊息未送達（發生錯誤）" = "Muse says the message wasn't delivered (error)";
+"已複製結果文字，可直接貼到 LINE 等 App" = "Results copied. You can paste them straight into LINE or another app";
+"訊息沒有出現在對話中（Muse 可能還在熱身或連線）" = "The message didn't appear in the chat (Muse may still be warming up or connecting)";

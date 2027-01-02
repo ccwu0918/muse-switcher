@@ -221,7 +221,7 @@ struct SettingsView: View {
         } header: {
             Text("自動核准")
         } footer: {
-            Text("開啟後，Muse 跳出「允許 Muse 使用工具」之類的確認時會自動按下允許，讓長時間工作與批次產線不必等你點選。刪除帳號、付款、登出、修改密碼與 rm -rf、DROP TABLE 等破壞性操作一律不會自動核准（除非另外開啟最後一項）。預設關閉；每次自動核准都會留下紀錄。")
+            Text("開啟後，Muse 跳出「允許 Muse 使用工具」之類的確認時會自動按下允許，讓長時間工作與批次任務不必等你點選。刪除帳號、付款、登出、修改密碼與 rm -rf、DROP TABLE 等破壞性操作一律不會自動核准（除非另外開啟最後一項）。預設關閉；每次自動核准都會留下紀錄。")
         }
         .confirmationDialog("開啟自動核准？", isPresented: $confirmAutoApprove, titleVisibility: .visible) {
             Button("開啟") { store.updateSettings { $0.autoApproveEnabled = true } }
@@ -271,7 +271,7 @@ struct SettingsView: View {
         } header: {
             Text("背景巡檢")
         } footer: {
-            Text("巡檢會依序開啟每個已登入的帳號，確認登入狀態並更新額度；發現帳號被登出或額度低於批次產線的門檻時會通知你。背景巡檢由 iOS 決定執行時機（可能數小時一次，低電量模式或很少開啟 App 時可能不執行），每次只檢查最久沒更新的 2 個帳號。")
+            Text("巡檢會依序開啟每個已登入的帳號，確認登入狀態並更新額度；發現帳號被登出或額度低於批次任務的門檻時會通知你。背景巡檢由 iOS 決定執行時機（可能數小時一次，低電量模式或很少開啟 App 時可能不執行），每次只檢查最久沒更新的 2 個帳號。")
         }
     }
 

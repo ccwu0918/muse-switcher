@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 多帳號批次產線: paste prompts, pick accounts and limits, run, read results.
+/// 多帳號批次任務: paste prompts, pick accounts and limits, run, read results.
 struct BatchView: View {
     @EnvironmentObject var store: AppStore
     @EnvironmentObject var batch: BatchRunner
@@ -8,6 +8,7 @@ struct BatchView: View {
 
     @State private var input = ""
     @FocusState private var inputFocused: Bool
+    @State private var exportFile: ExportFile?
     @AppStorage("batchSplitMode") private var splitMode = AccountRouting.SplitMode.whole.rawValue
     @State private var repeatCount = 3
     @State private var showing: BatchJob?
@@ -20,7 +21,7 @@ struct BatchView: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("把多筆提示詞排入佇列，自動分派給選定的帳號（額度最多的優先），等每筆回覆完成後記錄結果。執行期間請讓 App 留在前景，螢幕會保持開啟；App 進入背景時產線會自動暫停。")
+                    Text("把多筆提示詞排入佇列，自動分派給選定的帳號（額度最多的優先），等每筆回覆完成後記錄結果。執行期間請讓 App 留在前景，螢幕會保持開啟；App 進入背景時任務會自動暫停。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -110,7 +111,7 @@ struct BatchView: View {
                 Section {
                     if batch.isRunning {
                         Button(role: .destructive) { batch.stop() } label: {
-                            Label("停止產線", systemImage: "stop.circle")
+                            Label("停止任務", systemImage: "stop.circle")
                         }
                     } else {
                         Button { batch.start() } label: {
@@ -145,7 +146,12 @@ struct BatchView: View {
                 }
 
                 Section {
-                    ShareLink(item: batch.exportMarkdown(), preview: SharePreview(String(localized: "Muse 批次產線結果"))) {
+                    Button {
+                        let text = batch.exportMarkdown()
+                        UIPasteboard.general.string = text
+                        if let url = Self.writeExport(text) { exportFile = ExportFile(url: url) }
+                        store.show(String(localized: "已複製結果文字，可直接貼到 LINE 等 App"))
+                    } label: {
                         Label("匯出結果（Markdown）", systemImage: "square.and.arrow.up")
                     }
                     .disabled(!jobs.contains { $0.status == .done || $0.status == .failed })
@@ -159,13 +165,14 @@ struct BatchView: View {
             }
             .toastOverlay(store)
             .scrollDismissesKeyboard(.interactively)
+            .sheet(item: $exportFile) { f in ActivityView(items: [f.url]) }
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("收起鍵盤") { hideKeyboard() }
                 }
             }
-            .navigationTitle("多帳號批次產線")
+            .navigationTitle("多帳號批次任務")
             .onAppear { batch.pruneSelection() }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -178,6 +185,23 @@ struct BatchView: View {
             .confirmationDialog("清空佇列中的所有工作與結果？", isPresented: $confirmClear, titleVisibility: .visible) {
                 Button("清空", role: .destructive) { batch.removeAll() }
             }
+        }
+    }
+
+    /// Writes the results to a dated .md file (e.g. Muse-batch-20270102-1704.md) so the
+    /// share sheet and Files get a real name and extension instead of "文字".
+    static func writeExport(_ text: String) -> URL? {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd-HHmm"
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("exports", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("Muse-batch-\(f.string(from: Date())).md")
+        do {
+            try text.data(using: .utf8)?.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
         }
     }
 
@@ -471,4 +495,18 @@ struct SwipeToDeleteRow<Content: View>: View {
             offset = 0; settled = 0; armed = false
         }
     }
+}
+
+struct ExportFile: Identifiable {
+    let url: URL
+    var id: String { url.path }
+}
+
+/// System share sheet for files.
+struct ActivityView: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

@@ -31,7 +31,7 @@ struct AccountListView: View {
             if patrol.isPatrolling || batch.isRunning {
                 VStack(spacing: 2) {
                     if patrol.isPatrolling { Text(patrol.progressText) }
-                    if batch.isRunning { Text("批次產線：\(batch.statusLine)") }
+                    if batch.isRunning { Text("批次任務：\(batch.statusLine)") }
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -56,7 +56,7 @@ struct AccountListView: View {
                     if batch.isRunning {
                         BarButton(title: "批次執行中", systemImage: "gearshape.2.fill") { showBatch = true }
                     } else {
-                        BarButton(title: "批次產線", systemImage: "gearshape.2") { showBatch = true }
+                        BarButton(title: "批次任務", systemImage: "gearshape.2") { showBatch = true }
                     }
                 }
                 .disabled(store.accounts.isEmpty)
@@ -266,7 +266,7 @@ struct ListHelpSheet: View {
                 Section("帳號清單下方") {
                     HelpRow(icon: "bolt.fill", title: "最多額度", text: "切換到目前剩餘額度最多的帳號。")
                     HelpRow(icon: "checklist", title: "巡檢", text: "依序開啟每個帳號，確認是否仍登入並更新額度。巡檢中會變成「停止巡檢」，再按一次即可停止。")
-                    HelpRow(icon: "gearshape.2", title: "批次產線", text: "把提示詞排入佇列，自動交給多個帳號執行；也能讓每個帳號各做一次同一件事。")
+                    HelpRow(icon: "gearshape.2", title: "批次任務", text: "把提示詞排入佇列，自動交給多個帳號執行；也能讓每個帳號各做一次同一件事。")
                 }
                 Section("帳號頁面上方") {
                     HelpRow(icon: "chevron.backward", title: "上一頁", text: "回到 Muse 網頁的上一頁。")

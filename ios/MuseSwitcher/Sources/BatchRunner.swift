@@ -1,7 +1,7 @@
 import Foundation
 import UIKit
 
-/// Multi-account batch pipeline (多帳號批次產線): a queue of prompts sent to the
+/// Multi-account batch pipeline (多帳號批次任務): a queue of prompts sent to the
 /// selected accounts, best quota first, a few at a time. Runs while the app is in
 /// the foreground; the screen is kept on while it runs.
 @MainActor
@@ -10,6 +10,10 @@ final class BatchRunner: ObservableObject {
 
     @Published private(set) var isRunning = false
     @Published private(set) var statusLine = ""
+    /// Bumped on every stop: a run started before it must not touch the new session's
+    /// bookkeeping (it used to free slots of the restarted jobs, so more than the
+    /// parallel limit ran after returning from the background).
+    private var generation = 0
 
     private var loopTask: Task<Void, Never>?
     private var jobTasks: [String: Task<Void, Never>] = [:]
@@ -137,7 +141,7 @@ final class BatchRunner: ObservableObject {
     /// Results of finished jobs as Markdown, for sharing.
     func exportMarkdown() -> String {
         guard let store else { return "" }
-        var out = String(localized: "# Muse 批次產線結果\n\n")
+        var out = String(localized: "# Muse 批次任務結果\n\n")
         for (n, job) in store.state.batchJobs.enumerated() where job.status == .done || job.status == .failed {
             out += String(localized: "## \(n + 1). \(job.statusText)（\(job.accountAlias ?? "—")）\n\n")
             out += String(localized: "**提示詞**\n\n\(job.prompt)\n\n")
@@ -175,13 +179,14 @@ final class BatchRunner: ObservableObject {
         pausedByBackground = false
         isRunning = true
         UIApplication.shared.isIdleTimerDisabled = true
-        statusLine = String(localized: "產線執行中")
+        statusLine = String(localized: "任務執行中")
         loopTask = Task { [weak self] in await self?.loop() }
     }
 
     func stop() {
         guard isRunning else { return }
         isRunning = false
+        generation += 1
         loopTask?.cancel()
         loopTask = nil
         for t in jobTasks.values { t.cancel() }
@@ -230,7 +235,7 @@ final class BatchRunner: ObservableObject {
             if pausedByBackground {
                 pausedByBackground = false
                 start()
-                if isRunning { store?.show(String(localized: "已回到 App，批次產線自動繼續；已送出的工作只會接續確認，不會重送")) }
+                if isRunning { store?.show(String(localized: "已回到 App，批次任務自動繼續；已送出的工作只會接續確認，不會重送")) }
             }
         }
     }
@@ -241,8 +246,8 @@ final class BatchRunner: ObservableObject {
         if isRunning {
             stop()
             pausedByBackground = true
-            store?.notify(title: String(localized: "批次產線已暫停"),
-                          body: String(localized: "App 在背景，產線已暫停；回到 App 會自動繼續，已送出的工作不會重送。"))
+            store?.notify(title: String(localized: "批次任務已暫停"),
+                          body: String(localized: "App 在背景，任務已暫停；回到 App 會自動繼續，已送出的工作不會重送。"))
         }
         endBackgroundTask()
     }
@@ -285,7 +290,7 @@ final class BatchRunner: ObservableObject {
         let failed = store.state.batchJobs.filter { $0.status == .failed }.count
         statusLine = String(localized: "完成：成功 \(done) 筆，失敗 \(failed) 筆")
         UINotificationFeedbackGenerator().notificationOccurred(failed == 0 ? .success : .warning)
-        store.notify(title: String(localized: "批次產線已完成"), body: String(localized: "成功 \(done) 筆，失敗 \(failed) 筆。"), alwaysBanner: true)
+        store.notify(title: String(localized: "批次任務已完成"), body: String(localized: "成功 \(done) 筆，失敗 \(failed) 筆。"), alwaysBanner: true)
     }
 
     private func dispatch() {
@@ -316,9 +321,10 @@ final class BatchRunner: ObservableObject {
             }
             let jobId = job.id
             let pinned = job.pinnedAccountId != nil
+            let gen = generation
             jobTasks[jobId] = Task { [weak self] in
                 await self?.run(jobId: jobId, prompt: job.prompt, account: acc, pinned: pinned,
-                                resume: resume, savedURL: job.conversationURL)
+                                resume: resume, savedURL: job.conversationURL, generation: gen)
             }
         }
     }
@@ -368,10 +374,10 @@ final class BatchRunner: ObservableObject {
     }
 
     private func run(jobId: String, prompt: String, account: AccountRecord, pinned: Bool,
-                     resume: Bool, savedURL: String?) async {
-        let outcome = await execute(jobId: jobId, prompt: prompt, account: account,
+                     resume: Bool, savedURL: String?, generation gen: Int) async {
+        let outcome = await execute(jobId: jobId, prompt: prompt, account: account, pinned: pinned,
                                     resume: resume, savedURL: savedURL.flatMap(URL.init(string:)))
-        guard let store else { return }
+        guard let store, gen == generation else { return }
         busyAccounts.remove(account.id)
         jobTasks[jobId] = nil
         store.pool.release(account.id)
@@ -408,7 +414,7 @@ final class BatchRunner: ObservableObject {
         store.pool.probeQuota(accountId: account.id, force: true)
     }
 
-    private func execute(jobId: String, prompt: String, account: AccountRecord,
+    private func execute(jobId: String, prompt: String, account: AccountRecord, pinned: Bool,
                          resume: Bool, savedURL: URL?) async -> Outcome {
         guard let store else { return .failed(String(localized: "App 狀態遺失")) }
         let pool = store.pool
@@ -448,7 +454,13 @@ final class BatchRunner: ObservableObject {
         }
         if Task.isCancelled { return .failed(String(localized: "已取消")) }
         pool.parkIfDetached(id)
-        let baseline = (await pool.call(id, "__museIosMessageCount") as? Int) ?? 0
+        // Muse may still be "warming up" or "connecting"; a message typed then is dropped.
+        var warmWait = 0
+        while warmWait < 30, (await pool.call(id, "__museIosIsWarming") as? Bool) == true {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            warmWait += 1
+            if Task.isCancelled || !isRunning { return .failed(String(localized: "已停止")) }
+        }
         // A usage-limit notice already on the page (for example "weekly quota used up"
         // while Muse keeps replying from the backup quota) is not a reason to give up.
         let limitOnPage = (await pool.call(id, "__museIosLimitHit") as? Bool) == true
@@ -456,15 +468,25 @@ final class BatchRunner: ObservableObject {
 
         if !alreadySent {
             guard await pool.fillComposer(id, text: prompt) else {
-                return .retryElsewhere(String(localized: "無法填入提示詞"), cooldownMs: 5 * 60_000)
+                return notSent(String(localized: "無法填入提示詞"), pinned: pinned)
             }
             try? await Task.sleep(nanoseconds: 500_000_000)
-            var sent = false
+            var clicked = false
             for _ in 0..<15 {
-                if (await pool.call(id, "__museIosSubmit") as? String) == "ok" { sent = true; break }
+                if (await pool.call(id, "__museIosSubmit") as? String) == "ok" { clicked = true; break }
                 try? await Task.sleep(nanoseconds: 600_000_000)
             }
-            guard sent else { return .retryElsewhere(String(localized: "找不到可按的傳送按鈕"), cooldownMs: 5 * 60_000) }
+            guard clicked else { return notSent(String(localized: "找不到可按的傳送按鈕"), pinned: pinned) }
+            // Clicking Send isn't proof: the message must show up in the conversation.
+            var confirmed = false
+            for _ in 0..<12 {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                if Task.isCancelled || !isRunning { return .failed(String(localized: "已停止")) }
+                if let st = await pageStatus(pool, id, prompt), st.sent { confirmed = true; break }
+            }
+            guard confirmed else {
+                return notSent(String(localized: "訊息沒有出現在對話中（Muse 可能還在熱身或連線）"), pinned: pinned)
+            }
             setJob(jobId) {
                 $0.submittedAtMs = nowMs()
                 $0.conversationURL = nil
@@ -474,19 +496,25 @@ final class BatchRunner: ObservableObject {
         let startedAt = Date()
         let timeout = TimeInterval(max(1, config.jobTimeoutMinutes) * 60)
         var sawWorking = false
-        var idleSince: Date?
+        var stableSince: Date?
+        var lastReply = ""
         var waitingApproval = false
         while Date().timeIntervalSince(startedAt) < timeout {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             if Task.isCancelled || !isRunning { return .failed(String(localized: "已停止")) }
             pool.parkIfDetached(id)  // the user may have switched away from this account
             rememberConversation(jobId: jobId, url: pool.currentURL(id))
+            let st = await pageStatus(pool, id, prompt)
+            if st?.sendFailed == true {
+                let why = String(localized: "Muse 顯示訊息未送達（發生錯誤）")
+                return pinned ? .failed(why) : .retryElsewhere(why, cooldownMs: 5 * 60_000)
+            }
             if !limitShownBefore && !sawWorking,
                (await pool.call(id, "__museIosLimitHit") as? Bool) == true,
                (await pool.call(id, "__museIosIsGenerating") as? Bool) != true {
                 return .retryElsewhere(String(localized: "已達使用上限"), cooldownMs: 6 * 3600_000)
             }
-            let needsApproval = store.account(id)?.botState == "needs_auth"
+            let needsApproval = store.account(id)?.botState == "needs_auth" || st?.approval == true
             if needsApproval != waitingApproval {
                 waitingApproval = needsApproval
                 setJobStatus(id: id, approval: needsApproval)
@@ -494,39 +522,51 @@ final class BatchRunner: ObservableObject {
                     store.notify(title: String(localized: "批次工作等待核准"), body: String(localized: "「\(account.alias)」的工作需要你確認工具權限。"))
                 }
             }
-            if needsApproval { idleSince = nil; continue }
+            if needsApproval { stableSince = nil; sawWorking = true; continue }
             let generating = (await pool.call(id, "__museIosIsGenerating") as? Bool) == true
-            if generating {
+            if generating || st?.warming == true {
                 sawWorking = true
-                idleSince = nil
+                stableSince = nil
                 continue
             }
-            let progressed: Bool
-            if alreadySent {
-                // Resumed: done once the last message is a reply, not the prompt itself.
-                let lastIsPrompt = (await pool.call(id, "__museIosLastIsPrompt", prompt) as? Bool) == true
-                progressed = sawWorking || !lastIsPrompt
-            } else {
-                let count = (await pool.call(id, "__museIosMessageCount") as? Int) ?? 0
-                progressed = sawWorking || count > baseline
-            }
-            if progressed {
-                if idleSince == nil { idleSince = Date() }
-                if let s = idleSince, Date().timeIntervalSince(s) >= 5 {
-                    return .done(await replyText(pool, id, prompt))
+            // Done only when there is a real reply after the prompt and it has stopped changing.
+            let reply = st?.reply ?? ""
+            if !reply.isEmpty {
+                if reply != lastReply { lastReply = reply; stableSince = Date(); continue }
+                if let s0 = stableSince, Date().timeIntervalSince(s0) >= 5 {
+                    return .done(reply.trimmedReply)
                 }
-            } else if Date().timeIntervalSince(startedAt) > 90 {
+                if stableSince == nil { stableSince = Date() }
+            } else if !sawWorking && Date().timeIntervalSince(startedAt) > 90 {
                 if alreadySent {
                     return .failed(String(localized: "提示詞已送出，但沒有偵測到回覆；未重送，請到帳號內查看"))
                 }
                 if limitShownBefore {
                     return .retryElsewhere(String(localized: "已達使用上限"), cooldownMs: 6 * 3600_000)
                 }
-                return .retryElsewhere(String(localized: "送出後沒有偵測到回覆"), cooldownMs: 5 * 60_000)
+                let why = String(localized: "送出後沒有偵測到回覆")
+                return pinned ? .failed(why) : .retryElsewhere(why, cooldownMs: 5 * 60_000)
             }
         }
-        let partial = await replyText(pool, id, prompt)
+        let partial = lastReply.isEmpty ? await replyText(pool, id, prompt) : lastReply
         return .failed(partial.isEmpty ? String(localized: "等待回覆逾時") : String(localized: "等待回覆逾時（已取得部分內容）"))
+    }
+
+    private struct PageStatus {
+        var sent = false, warming = false, sendFailed = false, approval = false
+        var reply = ""
+    }
+
+    private func pageStatus(_ pool: WebViewPool, _ id: String, _ prompt: String) async -> PageStatus? {
+        guard let d = await pool.call(id, "__museIosPageStatus", prompt) as? [String: Any] else { return nil }
+        return PageStatus(sent: d["sent"] as? Bool ?? false, warming: d["warming"] as? Bool ?? false,
+                          sendFailed: d["sendFailed"] as? Bool ?? false, approval: d["approval"] as? Bool ?? false,
+                          reply: d["reply"] as? String ?? "")
+    }
+
+    /// The prompt didn't reach Muse: try another account, or fail when the job is tied to this one.
+    private func notSent(_ why: String, pinned: Bool) -> Outcome {
+        pinned ? .failed(why) : .retryElsewhere(why, cooldownMs: 5 * 60_000)
     }
 
     /// Only this job's reply: the messages after its prompt, not the whole conversation.
