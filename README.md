@@ -1,6 +1,25 @@
 # Muse Switcher iOS 繁中版下載
 
-## 1.9.14（build 14）— 最新
+## 1.9.14（build 15）— 最新
+
+下載：[MuseSwitcher-zh-TW-1.9.14-build15-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build15-unsigned.ipa)
+
+SHA-256：`b70f727601e7bd46707939e8b963b1ce248741dc00b4e4d6fd1cf51d1e5c34ad`
+
+SideStore／AltStore 來源：`https://raw.githubusercontent.com/ccwu0918/muse-switcher/ios-builds/source.json`
+
+更新：
+
+- 加入佇列後確實收起鍵盤
+- 佇列左滑出「刪除」後再多滑一點放開就刪除（有震動提示）
+- 回覆只從對話欄位擷取，側邊欄同名的聊天標題不會被誤認
+- 回覆最多保存 6,000 字（保留最新部分），舊的超長回覆啟動時自動裁短；工作內容先顯示 1,200 字，長回覆預設「最新在上」
+
+建置：ios 分支 commit f409dce，[GitHub Actions 紀錄](https://github.com/ccwu0918/muse-switcher/actions/runs/53256110094)。用同一個 Apple ID 覆蓋安裝可保留資料。
+
+---
+
+## 1.9.14（build 14）
 
 下載：[MuseSwitcher-zh-TW-1.9.14-build14-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build14-unsigned.ipa)
 

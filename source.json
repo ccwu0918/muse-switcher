@@ -18,6 +18,17 @@
    "versions": [
     {
      "version": "1.9.14",
+     "buildVersion": "15",
+     "marketingVersion": "1.9.14 (15)",
+     "date": "2027-01-02T14:25:00+08:00",
+     "localizedDescription": "加入佇列後確實收起鍵盤；左滑多一點直接刪除；回覆只從對話欄位擷取；回覆最多存 6,000 字，長回覆預設最新在上，開啟更快。",
+     "downloadURL": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build15-unsigned.ipa",
+     "size": 1642522,
+     "sha256": "b70f727601e7bd46707939e8b963b1ce248741dc00b4e4d6fd1cf51d1e5c34ad",
+     "minOSVersion": "17.0"
+    },
+    {
+     "version": "1.9.14",
      "buildVersion": "14",
      "marketingVersion": "1.9.14 (14)",
      "date": "2027-01-02T14:05:00+08:00",
