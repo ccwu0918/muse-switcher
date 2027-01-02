@@ -1,6 +1,22 @@
 # Muse Switcher iOS 繁中版下載
 
-## 1.9.14（build 18）— 最新
+## 1.9.14（build 19）— 最新
+
+下載：[MuseSwitcher-zh-TW-1.9.14-build19-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build19-unsigned.ipa)
+
+SHA-256：`5b40b025cd09d82f9e0dc4676dbf47c4d805bebc819597e02934a9fbf7cb0c1c`
+
+更新：
+
+- 工作內容的提示詞下方新增「複製提示詞」
+- 佇列沒有待執行的工作時按「開始執行」、或沒輸入提示詞就按「加入佇列」，會跳出提示說明下一步
+- 使用說明新增「批次任務頁面」與「設定」兩節，更新後第一次開啟會再顯示一次
+
+建置：ios 分支 commit 1e7ff6b，[GitHub Actions 紀錄](https://github.com/ccwu0918/muse-switcher/actions/runs/53281011387)。
+
+---
+
+## 1.9.14（build 18）
 
 下載：[MuseSwitcher-zh-TW-1.9.14-build18-unsigned.ipa](https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build18-unsigned.ipa)
 

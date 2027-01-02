@@ -1,7 +1,7 @@
 {
  "version": "1.9.14",
- "build": 18,
- "url": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build18-unsigned.ipa",
- "sha256": "6179fa0161f2dc0e61a28203ef25da188489d09dff36f023011dfd0ad24b9d06",
- "notes": "重置日期固定顯示為 yyyy/MM/dd（例如 2027/01/07）；按「下載 build N」時同時複製下載連結並在設定頁顯示。"
+ "build": 19,
+ "url": "https://github.com/ccwu0918/muse-switcher/raw/ios-builds/MuseSwitcher-zh-TW-1.9.14-build19-unsigned.ipa",
+ "sha256": "5b40b025cd09d82f9e0dc4676dbf47c4d805bebc819597e02934a9fbf7cb0c1c",
+ "notes": "工作內容新增「複製提示詞」；佇列為空按「開始執行」或未輸入提示詞按「加入佇列」時會提示；使用說明新增批次任務頁面與設定的說明。"
 }
