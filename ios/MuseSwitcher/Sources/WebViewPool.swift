@@ -563,6 +563,22 @@ extension WebViewPool: WKNavigationDelegate, WKUIDelegate {
         return type == .microphone ? .grant : .prompt
     }
 
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        reportLoadFailure(webView, error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        reportLoadFailure(webView, error)
+    }
+
+    /// Network failures of Muse pages feed the connectivity check (see ConnectivityGuard).
+    private func reportLoadFailure(_ webView: WKWebView, _ error: Error) {
+        if webView === activeWebView { refreshNavState() }
+        let failingURL = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL ?? webView.url
+        guard Self.isMuse(failingURL) else { return }
+        store?.reach.pageLoadFailed(error)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if webView === activeWebView { refreshNavState() }
         guard let id = accountIdByView[ObjectIdentifier(webView)] else { return }

@@ -31,7 +31,18 @@ final class ConnectivityGuard: ObservableObject {
     /// Called when Muse becomes unreachable, so the store can pause its services.
     var onBlocked: (() -> Void)?
 
-    static let targets = [URL(string: "https://api.muse.ai")!, URL(string: "https://muse.ai/")!]
+    /// Every Muse host the app needs. All must answer: on some networks (seen on a mobile
+    /// network without VPN, build 20) api.muse.ai answered while auth.muse.ai, needed to
+    /// sign in and load the app, dropped the connection. The muse.ai page is downloaded in
+    /// full, because a filtered connection can pass a tiny reply and drop a bigger one.
+    static let targets: [(url: URL, fullPage: Bool)] = [
+        (URL(string: "https://api.muse.ai")!, false),
+        (URL(string: "https://auth.muse.ai/")!, false),
+        (URL(string: "https://muse.ai/")!, true),
+    ]
+
+    /// Recent network failures of Muse pages in the web views (see pageLoadFailed).
+    private var pageFailures: [Date] = []
 
     private let monitor = NWPathMonitor()
     private var pathSatisfied = true
@@ -68,16 +79,23 @@ final class ConnectivityGuard: ObservableObject {
         if state != .reachable { state = .checking }
         let task = Task { @MainActor [pathSatisfied] () -> State in
             guard pathSatisfied else { return .offline }
-            var lastError = ""
-            for url in Self.targets {
-                switch await Self.probe(url) {
-                case .success: return .reachable
-                case .failure(let err):
+            // All hosts at once; one failure is enough to pause.
+            let results = await withTaskGroup(of: (URL, Result<Int, URLError>).self) { group in
+                for t in Self.targets {
+                    group.addTask { (t.url, await Self.probe(t.url, fullPage: t.fullPage)) }
+                }
+                var out: [(URL, Result<Int, URLError>)] = []
+                for await r in group { out.append(r) }
+                return out
+            }
+            var failures: [String] = []
+            for (url, r) in results {
+                if case .failure(let err) = r {
                     if err.code == .notConnectedToInternet || err.code == .dataNotAllowed { return .offline }
-                    lastError = "\(url.host ?? url.absoluteString)：\(err.localizedDescription)"
+                    failures.append("\(url.host ?? url.absoluteString)：\(err.localizedDescription)")
                 }
             }
-            return .blocked(lastError)
+            return failures.isEmpty ? .reachable : .blocked(failures.sorted().joined(separator: "\n"))
         }
         running = task
         let result = await task.value
@@ -91,11 +109,47 @@ final class ConnectivityGuard: ObservableObject {
         return result
     }
 
+    /// A Muse page in a web view failed to load for a network reason. Two such failures
+    /// within a minute (any accounts) trigger a fresh check, since the check itself can
+    /// pass on a network that still drops Muse's bigger pages.
+    func pageLoadFailed(_ error: Error) {
+        let code = (error as NSError).code
+        let network: Set<Int> = [
+            NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut, NSURLErrorCannotConnectToHost,
+            NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed, NSURLErrorSecureConnectionFailed,
+            NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasBadDate,
+            NSURLErrorServerCertificateNotYetValid, NSURLErrorClientCertificateRejected,
+            NSURLErrorNotConnectedToInternet, NSURLErrorDataNotAllowed,
+        ]
+        guard (error as NSError).domain == NSURLErrorDomain, network.contains(code) else { return }
+        let now = Date()
+        pageFailures = pageFailures.filter { now.timeIntervalSince($0) < 60 } + [now]
+        if pageFailures.count >= 2 || code == NSURLErrorNotConnectedToInternet {
+            pageFailures = []
+            Task { await check(retries: 1) }
+        }
+    }
+
+    /// Runs the check; when it passes but pages are failing, tries once more a moment later
+    /// so a connection that drops intermittently is still caught.
+    @discardableResult
+    func check(retries: Int) async -> State {
+        var result = await check()
+        var left = retries
+        while result == .reachable && left > 0 {
+            left -= 1
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            result = await check()
+        }
+        return result
+    }
+
     /// One request, like `curl --connect-timeout 10`; any HTTP answer counts as reached.
-    private nonisolated static func probe(_ url: URL) async -> Result<Int, URLError> {
+    /// With fullPage the whole body must arrive and look like the Muse page.
+    private nonisolated static func probe(_ url: URL, fullPage: Bool) async -> Result<Int, URLError> {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 10
-        cfg.timeoutIntervalForResource = 15
+        cfg.timeoutIntervalForResource = fullPage ? 25 : 15
         cfg.httpCookieAcceptPolicy = .never
         cfg.httpShouldSetCookies = false
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -104,8 +158,16 @@ final class ConnectivityGuard: ObservableObject {
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         do {
-            let (_, resp) = try await session.data(for: req)
-            return .success((resp as? HTTPURLResponse)?.statusCode ?? 0)
+            let (data, resp) = try await session.data(for: req)
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if fullPage {
+                // A block page or a cut-off reply is not the Muse app.
+                let text = String(decoding: data.prefix(400_000), as: UTF8.self).lowercased()
+                guard status == 200, data.count > 20_000, text.contains("muse") else {
+                    return .failure(URLError(.badServerResponse))
+                }
+            }
+            return .success(status)
         } catch let e as URLError {
             return .failure(e)
         } catch {
