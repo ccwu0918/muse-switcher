@@ -1,0 +1,277 @@
+name: MUSE2API Linux packaged media acceptance
+on:
+  push:
+    branches: [integration/muse2api-media-dev]
+    paths:
+      - ".github/workflows/muse2api-linux-package-acceptance.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  packaged-media:
+    if: github.repository == 'ccwu0918/muse-switcher' && github.ref == 'refs/heads/integration/muse2api-media-dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [deb, appimage]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/download-artifact@v4
+        with:
+          repository: ccwu0918/muse-switcher
+          run-id: 53251389445
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          name: muse2api-v0.5.0-beta.1-linux-x64-6729227ee05ec8895d3aa4bcc3afae5cf9e7ce73-attempt-1
+          path: ${{ runner.temp }}/muse-package
+      - name: Verify pinned package provenance and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/muse2api-test-package.mjs verify "$RUNNER_TEMP/muse-package"
+          python3 - <<'PY'
+          import json, os, pathlib
+          manifest=json.loads((pathlib.Path(os.environ["RUNNER_TEMP"])/"muse-package"/"BUILD-INFO.json").read_text())
+          assert manifest["commit"]=="6729227ee05ec8895d3aa4bcc3afae5cf9e7ce73"
+          assert manifest["platform"]=="linux" and manifest["arch"]=="x64"
+          assert str(manifest["runId"])=="53251389445"
+          PY
+      - name: Install runtime and virtual desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev xvfb xauth dbus-x11 at-spi2-core python3-pyatspi xdotool x11-utils x11-apps openbox iproute2
+      - name: Install DEB or select AppImage
+        shell: bash
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          set -euo pipefail
+          if [[ "$PACKAGE" == deb ]]; then
+            files=("$RUNNER_TEMP"/muse-package/*.deb)
+            [[ ${#files[@]} -eq 1 && -f "${files[0]}" ]]
+            sudo apt-get install -y "${files[0]}"
+            binary=/usr/bin/muse-switcher
+          else
+            files=("$RUNNER_TEMP"/muse-package/*.AppImage)
+            [[ ${#files[@]} -eq 1 && -f "${files[0]}" ]]
+            chmod +x "${files[0]}"
+            binary="${files[0]}"
+          fi
+          test -x "$binary"
+          echo "MUSE_TEST_BINARY=$binary" >> "$GITHUB_ENV"
+      - name: Actual packaged GUI with loopback-only synthetic API
+        shell: bash
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d "$RUNNER_TEMP/package-e2e.XXXXXX")"
+          mkdir "$work/evidence"
+          cat > "$work/acceptance.py" <<'PY'
+          import base64, collections, json, os, pathlib, re, signal, subprocess, sys, threading, time
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          import pyatspi
+          binary=pathlib.Path(sys.argv[1]).resolve(strict=True)
+          work=pathlib.Path(sys.argv[2]).resolve(strict=True)
+          evidence=work/"evidence"
+          profile=work/"profile"
+          profile.mkdir()
+          data=profile/"data"
+          (data/"MuseSwitcher").mkdir(parents=True)
+          for folder in ("config","cache","runtime","home"):
+              (profile/folder).mkdir(mode=0o700)
+          png=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQ6bsPAAJrAZJVXzQ1AAAAAElFTkSuQmCC")
+          counts=collections.Counter()
+          lock=threading.Lock()
+          class Fixture(BaseHTTPRequestHandler):
+              def log_message(self,*_): pass
+              def reply(self, code, payload, mime):
+                  self.send_response(code); self.send_header("Content-Type",mime); self.send_header("Content-Length",str(len(payload))); self.end_headers(); self.wfile.write(payload)
+              def record(self,key):
+                  with lock: counts[key]+=1
+              def do_POST(self):
+                  self.record("POST "+self.path)
+                  try:
+                      length=int(self.headers["Content-Length"])
+                      assert 0<length<=4096
+                      p=json.loads(self.rfile.read(length))
+                      assert self.path=="/v1/images/generations" and self.headers.get("Authorization") is None and self.headers.get("Cookie") is None
+                      assert p["model"]=="fixture-model" and p["prompt"]=="fixture positive" and p["size"]=="16:9"
+                  except Exception:
+                      self.record("invalid"); self.reply(400,b"invalid fixture request","text/plain"); return
+                  self.reply(200,b'{"data":[{"url":"/v1/media/fixture.png"}]}',"application/json")
+              def do_GET(self):
+                  self.record("GET "+self.path)
+                  if self.path=="/v1/media/fixture.png" and self.headers.get("Authorization") is None and self.headers.get("Cookie") is None:
+                      self.reply(200,png,"image/png")
+                  else:
+                      self.record("invalid"); self.reply(400,b"invalid fixture request","text/plain")
+          def snapshot():
+              with lock: return dict(counts)
+          server=ThreadingHTTPServer(("127.0.0.1",0),Fixture)
+          threading.Thread(target=server.serve_forever,daemon=True).start()
+          port=server.server_address[1]
+          store={"version":3,"accounts":[],"lastActiveAccountId":None,"museCodeProviders":[{"id":"fixture-provider","name":"Synthetic local fixture","baseUrl":f"http://127.0.0.1:{port}/v1","model":"fixture-model","authMode":"none","apiKey":""}],"museCodeProxyEnabled":False,"mcpGatewayEnabled":False,"settings":{"autoCheckUpdates":False,"autoWarmupOnStart":False,"minimizeToTray":False,"windowsGpuMode":"software","nativeLanguage":"en-US"}}
+          (data/"MuseSwitcher"/"muse-switcher-store.json").write_text(json.dumps(store))
+          def cmd(*args, timeout=8):
+              return subprocess.run(args,text=True,capture_output=True,timeout=timeout)
+          def walk(root):
+              pending=[root]; seen=0
+              while pending and seen<20000:
+                  n=pending.pop(); seen+=1; yield n
+                  try: pending.extend(n[i] for i in range(n.childCount))
+                  except Exception: pass
+          def names(n):
+              values=[]
+              try: values.append(n.name or "")
+              except Exception: pass
+              try: values.append(n.queryText().getText(0,-1))
+              except Exception: pass
+              return [v.strip() for v in values if v]
+          def wait_for(test, desc, timeout=40):
+              deadline=time.monotonic()+timeout
+              while time.monotonic()<deadline:
+                  if proc.poll() is not None: raise RuntimeError(f"application exited before {desc}: {proc.returncode}")
+                  try: value=test()
+                  except (RuntimeError,subprocess.TimeoutExpired): value=None
+                  if value: return value
+                  time.sleep(.25)
+              raise TimeoutError(desc)
+          def find(labels, role=None):
+              for n in walk(pyatspi.Registry.getDesktop(0)):
+                  try:
+                      if role is not None and n.getRole()!=role: continue
+                      if not n.getState().contains(pyatspi.STATE_SHOWING): continue
+                      if any(s in labels for s in names(n)): return n
+                  except Exception: continue
+          def click(labels):
+              def enabled():
+                  n=find(labels,pyatspi.ROLE_PUSH_BUTTON)
+                  return n if n and n.getState().contains(pyatspi.STATE_ENABLED) else None
+              n=wait_for(enabled,"button "+str(labels))
+              assert n.queryAction().doAction(0), labels
+              print("CLICK",labels[0],flush=True)
+          def prompt(value):
+              labels=["Batch prompts (max 20 items)","批次提示詞（最多 20 項）","批次提示词（最多 20 项）"]
+              def control():
+                  for n in walk(pyatspi.Registry.getDesktop(0)):
+                      try:
+                          if n.getState().contains(pyatspi.STATE_EDITABLE) and n.getState().contains(pyatspi.STATE_SHOWING) and any(v in labels for v in names(n)):
+                              return n
+                      except Exception: continue
+                  label=find(labels)
+                  if label:
+                      try:
+                          options=[x for x in walk(label.parent) if x.getState().contains(pyatspi.STATE_EDITABLE) and x.getState().contains(pyatspi.STATE_SHOWING)]
+                          if len(options)==1: return options[0]
+                      except Exception: pass
+              n=wait_for(control,"batch prompt control")
+              assert n.queryComponent().grabFocus()
+              wait_for(lambda:n.getState().contains(pyatspi.STATE_FOCUSED),"prompt focus",10)
+              assert cmd("xdotool","type","--clearmodifiers",value).returncode==0
+          def native_window(title):
+              r=cmd("xdotool","search","--onlyvisible","--name","^"+re.escape(title)+"$")
+              matches=[]
+              for wid in r.stdout.split():
+                  owner=cmd("xdotool","getwindowpid",wid)
+                  if owner.returncode!=0: continue
+                  try:
+                      if os.getpgid(int(owner.stdout.strip()))!=proc.pid: continue
+                  except (ProcessLookupError,ValueError): continue
+                  if cmd("xdotool","getwindowname",wid).stdout.strip()==title: matches.append(wid)
+              return matches[0] if len(matches)==1 else None
+          def native_key(title,key):
+              wid=wait_for(lambda:native_window(title),title)
+              assert cmd("xdotool","windowactivate","--sync",wid).returncode==0
+              assert cmd("xdotool","getactivewindow").stdout.strip()==wid and native_window(title)==wid
+              assert cmd("xdotool","key","--clearmodifiers",key).returncode==0
+              wait_for(lambda:not native_window(title), "dialog close "+title)
+          def collect_diagnostics():
+              lines=[cmd("xwininfo","-root","-tree").stdout]
+              for n in walk(pyatspi.Registry.getDesktop(0)):
+                  try: lines.append(f"{n.getRoleName()} {n.name!r}")
+                  except Exception: continue
+              (evidence/"desktop-tree.txt").write_text("\n".join(lines))
+              cmd("xwd","-root","-silent","-out",str(evidence/"desktop.xwd"))
+          wm=subprocess.Popen(["openbox"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+          try:
+              for _ in range(40):
+                  if "_NET_SUPPORTING_WM_CHECK(WINDOW)" in cmd("xprop","-root","_NET_SUPPORTING_WM_CHECK").stdout: break
+                  time.sleep(.25)
+              else: raise RuntimeError("window manager absent")
+              pyatspi.Registry.getDesktop(0)
+              env=dict(os.environ,HOME=str(profile/"home"),XDG_DATA_HOME=str(data),XDG_CONFIG_HOME=str(profile/"config"),XDG_CACHE_HOME=str(profile/"cache"),XDG_RUNTIME_DIR=str(profile/"runtime"),GDK_BACKEND="x11",GTK_MODULES="atk-bridge",NO_AT_BRIDGE="0",GTK_USE_PORTAL="0",WEBKIT_DISABLE_DMABUF_RENDERER="1",WEBKIT_DISABLE_COMPOSITING_MODE="1",APPIMAGE_EXTRACT_AND_RUN="1",LANG="C.UTF-8",LC_ALL="C.UTF-8")
+              with (evidence/"application.log").open("w") as output:
+                  proc=subprocess.Popen([str(binary)],cwd=profile/"home",env=env,stdout=output,stderr=subprocess.STDOUT,start_new_session=True)
+                  try:
+                      click(["Pipeline","Production Pipeline","生产线","生產線","Open Batch Production Pipeline","多号生产线（批量视频/内容队列派发）"])
+                      click(["API Media","API 媒体","API 媒體"])
+                      wait_for(lambda:find(["API media gallery","API 成品画廊","API 成品畫廊"]),"gallery heading")
+                      assert snapshot()=={},snapshot()
+                      prompt("fixture reject")
+                      click(["Prepare local batch (no requests)","建立本機批次（不發送）","建立本机批次（不发送）"])
+                      assert snapshot()=={},snapshot()
+                      click(["Confirm next generation","確認下一項生成","确认下一项生成"])
+                      wait_for(lambda:native_window("Muse Switcher — Allow media generation?"),"native reject dialog")
+                      assert snapshot()=={},snapshot()
+                      native_key("Muse Switcher — Allow media generation?","alt+n")
+                      wait_for(lambda:find(["Discard local plan","捨棄本機批次","舍弃本机批次"],pyatspi.ROLE_PUSH_BUTTON),"cancelled batch")
+                      assert snapshot()=={},snapshot()
+                      click(["Discard local plan","捨棄本機批次","舍弃本机批次"])
+                      prompt("fixture positive")
+                      click(["Prepare local batch (no requests)","建立本機批次（不發送）","建立本机批次（不发送）"])
+                      click(["Confirm next generation","確認下一項生成","确认下一项生成"])
+                      wait_for(lambda:native_window("Muse Switcher — Allow media generation?"),"native approve dialog")
+                      assert snapshot()=={},snapshot()
+                      native_key("Muse Switcher — Allow media generation?","alt+y")
+                      wait_for(lambda:find(["Results: 1","成品數：1","成品数：1"]),"one Gallery result")
+                      assert snapshot()=={"POST /v1/images/generations":1},snapshot()
+                      def saved():
+                          return [p for p in (profile/"home").rglob("*.png") if p.is_file() and p.read_bytes()==png]
+                      click(["Save new file","另存新檔","另存新档"])
+                      native_key("Save media result — new file only","Escape")
+                      wait_for(lambda:snapshot().get("GET /v1/media/fixture.png")==1,"cancelled-save fixture GET")
+                      assert not saved(), "cancelled save unexpectedly wrote a fixture"
+                      click(["Save new file","另存新檔","另存新档"])
+                      native_key("Save media result — new file only","alt+s")
+                      wait_for(saved,"saved new PNG in isolated home")
+                      assert snapshot()=={"POST /v1/images/generations":1,"GET /v1/media/fixture.png":2},snapshot()
+                      print("PASS packaged GUI plan/no-request, reject, approve, Gallery, cancelled save and byte-exact new PNG",flush=True)
+                  except Exception:
+                      collect_diagnostics()
+                      raise
+                  finally:
+                      (evidence/"counts.json").write_text(json.dumps(snapshot(),indent=2))
+                      if proc.poll() is None:
+                          os.killpg(proc.pid,signal.SIGTERM)
+                          try: proc.wait(timeout=10)
+                          except subprocess.TimeoutExpired:
+                              os.killpg(proc.pid,signal.SIGKILL); proc.wait()
+          finally:
+              wm.terminate(); wm.wait(timeout=5); server.shutdown()
+          PY
+          # No physical NIC or default route inside the namespace. The actual app,
+          # GUI, and fixture all run as the ordinary runner user, not root.
+          trap 'cp -a "$work/evidence/." "$RUNNER_TEMP/package-e2e-evidence/" 2>/dev/null || true' EXIT
+          mkdir -p "$RUNNER_TEMP/package-e2e-evidence"
+          sudo unshare --net -- /bin/bash -c '
+            set -euo pipefail
+            ip link set lo up
+            test -z "$(ip route show default)"
+            test "$(ip -o link show | wc -l)" -eq 1
+            exec runuser -u "$1" -- env NO_AT_BRIDGE=0 GTK_A11Y=1 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" /usr/bin/python3 "$2" "$3" "$4"
+          ' _ "$(id -un)" "$work/acceptance.py" "$MUSE_TEST_BINARY" "$work"
+      - name: Upload synthetic acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaged-media-${{ matrix.package }}-${{ github.sha }}
+          path: ${{ runner.temp }}/package-e2e-evidence
+          if-no-files-found: warn
+          retention-days: 14
