@@ -382,7 +382,7 @@ final class BatchRunner: ObservableObject {
             availableAtMs[account.id] = nowMs() + cooldown
             setJob(jobId) {
                 $0.status = .done
-                $0.output = text
+                $0.output = BatchJob.capped(text)
                 $0.finishedAtMs = nowMs()
             }
         case .failed(let why):

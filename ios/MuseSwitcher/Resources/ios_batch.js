@@ -104,6 +104,22 @@
   const ASSISTANT_PREFIX_RE = /^\s*(?:助手消息|助手訊息|Assistant message|Muse)\s*[:：]\s*/;
   const UI_TAIL = new Set(["", "消息", "訊息", "Message", "Messages", "Muse", "发送消息", "傳送訊息", "Send a message"]);
 
+  /** Text of the chat column: the nearest ancestor of the input box that contains the
+   * prompt. Side panels (chat lists titled by their first message) stay out, so the
+   * prompt found is the one in this conversation. Falls back to <main> or the body. */
+  function chatText(prompt) {
+    const needle = String(prompt || "").replace(/\s+/g, "").slice(0, 80);
+    const fallback = document.querySelector("main") || document.body;
+    try {
+      const box = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).pop();
+      for (let el = box && box.parentElement; el && el !== document.documentElement; el = el.parentElement) {
+        const t = String(el.innerText || el.textContent || "");
+        if (needle && t.replace(/\s+/g, "").indexOf(needle) >= 0) return t;
+      }
+    } catch (_) {}
+    return fallback ? String(fallback.innerText || fallback.textContent || "") : "";
+  }
+
   /** Text that follows the last copy of the prompt in `text`, up to the next user turn,
    * without Muse's own labels and the composer text at the bottom of the page. */
   function textAfterPrompt(text, prompt) {
@@ -150,9 +166,7 @@
           .filter(Boolean).join("\n\n");
         if (joined) return joined.slice(0, 12000);
       }
-      const root = document.querySelector("main") || document.body;
-      const pageText = root ? String(root.innerText || root.textContent || "") : "";
-      return textAfterPrompt(pageText, prompt) || "";
+      return textAfterPrompt(chatText(prompt), prompt) || "";
     } catch (_) {
       return "";
     }
@@ -201,9 +215,7 @@
         if (els.length) return squash(els[els.length - 1].innerText || els[els.length - 1].textContent).indexOf(needle) >= 0;
       }
       // No message blocks: the prompt is last when nothing but page chrome follows it.
-      const root = document.querySelector("main") || document.body;
-      const after = textAfterPrompt(root ? String(root.innerText || root.textContent || "") : "", prompt);
-      return after === "";
+      return textAfterPrompt(chatText(prompt), prompt) === "";
     } catch (_) {}
     return false;
   };

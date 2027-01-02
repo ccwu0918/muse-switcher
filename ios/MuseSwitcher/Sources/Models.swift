@@ -518,6 +518,15 @@ struct BatchConfig: Codable, Equatable {
     }
 }
 
+extension BatchJob {
+    /// Replies are stored at most this long; a longer one keeps its newest part.
+    static let outputLimit = 6000
+
+    static func capped(_ text: String) -> String {
+        text.count > outputLimit ? "…" + String(text.suffix(outputLimit)) : text
+    }
+}
+
 struct BatchJob: Codable, Identifiable, Equatable {
     enum Status: String, Codable {
         case pending, running, waitingApproval, done, failed

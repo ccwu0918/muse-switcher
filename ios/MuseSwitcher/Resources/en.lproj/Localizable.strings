@@ -336,3 +336,6 @@
 "%@ 重置" = "resets %@";
 "上次檢查：%@" = "Last checked: %@";
 "下載 build %lld" = "Download build %lld";
+"順序" = "Order";
+"最新在上" = "Newest first";
+"原始順序" = "Original order";

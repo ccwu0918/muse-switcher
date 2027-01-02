@@ -42,6 +42,11 @@ final class AppStore: ObservableObject {
     init() {
         load()
         migrateToTaiwanChinese()
+        // Replies saved by earlier builds could hold a whole page of chat history.
+        if state.batchJobs.contains(where: { $0.output.count > BatchJob.outputLimit }) {
+            for i in state.batchJobs.indices { state.batchJobs[i].output = BatchJob.capped(state.batchJobs[i].output) }
+            save()
+        }
         let localized = QuickPrompt.localizingBuiltIns(state.settings.quickPrompts)
         if localized != state.settings.quickPrompts { state.settings.quickPrompts = localized; save() }
         pool.store = self

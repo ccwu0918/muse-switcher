@@ -9,7 +9,7 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "1.9.14"
-    CURRENT_PROJECT_VERSION: "14"
+    CURRENT_PROJECT_VERSION: "15"
     DEVELOPMENT_LANGUAGE: en
     # Lets CI compare the keys the compiler extracts with the string tables.
     SWIFT_EMIT_LOC_STRINGS: YES

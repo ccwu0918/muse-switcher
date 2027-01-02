@@ -63,7 +63,7 @@ struct BatchView: View {
                         Button {
                             if let prompt = preview.first { batch.enqueueEachAccount(prompt, accounts: targets) }
                             input = ""
-                            inputFocused = false
+                            hideKeyboard()
                         } label: {
                             Label("加入佇列（\(targets.count) 個帳號各 1 筆）", systemImage: "person.2.circle")
                         }
@@ -72,7 +72,7 @@ struct BatchView: View {
                         Button {
                             batch.enqueue(preview)
                             input = ""
-                            inputFocused = false
+                            hideKeyboard()
                         } label: {
                             Label("加入佇列（\(preview.count) 筆）", systemImage: "plus.circle")
                         }
@@ -128,13 +128,11 @@ struct BatchView: View {
                         Text("佇列是空的").foregroundStyle(.secondary)
                     }
                     ForEach(Array(jobs.enumerated()), id: \.element.id) { n, job in
-                        Button { showing = job } label: { JobRow(index: n + 1, job: job) }
-                            .buttonStyle(.plain)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                if job.status != .running && job.status != .waitingApproval {
-                                    Button(role: .destructive) { batch.delete(job.id) } label: { Label("刪除", systemImage: "trash") }
-                                }
-                            }
+                        SwipeToDeleteRow(enabled: job.status != .running && job.status != .waitingApproval,
+                                         onTap: { showing = job },
+                                         onDelete: { batch.delete(job.id) }) {
+                            JobRow(index: n + 1, job: job)
+                        }
                     }
                 } header: {
                     HStack {
@@ -164,7 +162,7 @@ struct BatchView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
-                    Button("收起鍵盤") { inputFocused = false }
+                    Button("收起鍵盤") { hideKeyboard() }
                 }
             }
             .navigationTitle("多帳號批次產線")
@@ -181,6 +179,12 @@ struct BatchView: View {
                 Button("清空", role: .destructive) { batch.removeAll() }
             }
         }
+    }
+
+    /// SwiftUI focus alone doesn't always let go of a TextEditor inside a List.
+    private func hideKeyboard() {
+        inputFocused = false
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     /// Ticked accounts that still exist.
@@ -307,7 +311,22 @@ private struct JobDetailView: View {
     @State private var draft = ""
     @FocusState private var editing: Bool
     @State private var showAll = false
-    private static let previewLimit = 2000
+    @State private var newestFirst = true
+    private static let previewLimit = 1200
+
+    /// Paragraphs of the reply, newest first when asked, cut to the preview length.
+    private var replyShown: String {
+        let text = job.output
+        let long = text.count > Self.previewLimit
+        let ordered: String
+        if long && newestFirst {
+            ordered = text.components(separatedBy: "\n\n").reversed().joined(separator: "\n\n")
+        } else {
+            ordered = text
+        }
+        if showAll || ordered.count <= Self.previewLimit { return ordered }
+        return String(ordered.prefix(Self.previewLimit)) + "…"
+    }
 
     private var editable: Bool { job.status != .running && job.status != .waitingApproval }
     private var changed: Bool {
@@ -344,10 +363,16 @@ private struct JobDetailView: View {
                 }
                 if !job.output.isEmpty {
                     Section("回覆") {
-                        // Long text makes the sheet slow to open; show the start until asked.
+                        // Long text makes the sheet slow to open; show a short part until asked.
                         let long = job.output.count > Self.previewLimit
-                        Text(long && !showAll ? String(job.output.prefix(Self.previewLimit)) + "…" : job.output)
-                            .textSelection(.enabled)
+                        if long {
+                            Picker("順序", selection: $newestFirst) {
+                                Text("最新在上").tag(true)
+                                Text("原始順序").tag(false)
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                        Text(replyShown)
                         if long && !showAll {
                             Button("顯示完整回覆（\(job.output.count) 字）") { showAll = true }
                         }
@@ -370,6 +395,80 @@ private struct JobDetailView: View {
                 }
             }
             .onAppear { draft = job.prompt }
+        }
+    }
+}
+
+/// Swipe left to show Delete; keep swiping a little past the button (or tap it) to delete.
+/// Lighter than the system full swipe, which needs a drag across most of the row.
+struct SwipeToDeleteRow<Content: View>: View {
+    let enabled: Bool
+    let onTap: () -> Void
+    let onDelete: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    @State private var offset: CGFloat = 0
+    @State private var settled: CGFloat = 0
+    @State private var armed = false
+    private let buttonWidth: CGFloat = 76
+    private let deleteAt: CGFloat = 150
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            if offset < 0 {
+                Button(role: .destructive) { delete() } label: {
+                    Label("刪除", systemImage: "trash")
+                        .labelStyle(.iconOnly)
+                        .font(.title3)
+                        .foregroundStyle(.white)
+                        .frame(width: max(buttonWidth, -offset - 8), height: 44)
+                        .background(Color.red, in: RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+            }
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .background(Color(.secondarySystemGroupedBackground))
+                .offset(x: offset)
+                .onTapGesture {
+                    if settled != 0 { close() } else { onTap() }
+                }
+        }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 18, coordinateSpace: .local)
+                .onChanged { g in
+                    guard enabled, abs(g.translation.width) > abs(g.translation.height) else { return }
+                    offset = min(0, settled + g.translation.width)
+                    let nowArmed = -offset >= deleteAt
+                    if nowArmed != armed {
+                        armed = nowArmed
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    }
+                }
+                .onEnded { _ in
+                    guard enabled else { return }
+                    if -offset >= deleteAt {
+                        delete()
+                    } else if -offset > 36 {
+                        withAnimation(.spring(duration: 0.25)) { offset = -buttonWidth - 8; settled = offset }
+                    } else {
+                        close()
+                    }
+                }
+        )
+    }
+
+    private func close() {
+        armed = false
+        withAnimation(.spring(duration: 0.25)) { offset = 0; settled = 0 }
+    }
+
+    private func delete() {
+        withAnimation(.easeOut(duration: 0.2)) { offset = -600 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+            onDelete()
+            offset = 0; settled = 0; armed = false
         }
     }
 }
