@@ -27,6 +27,7 @@ struct MuseSwitcherApp: App {
                 .environmentObject(store.pool)
                 .environmentObject(store.batch)
                 .environmentObject(store.patrol)
+                .environmentObject(store.updates)
         }
         .onChange(of: scenePhase) { _, phase in
             store.appIsActive = (phase == .active)

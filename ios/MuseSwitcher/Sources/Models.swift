@@ -120,21 +120,62 @@ struct QuickPrompt: Codable, Identifiable, Equatable, Hashable {
         try c.encode(content, forKey: .content)
     }
 
-    /// Built-in prompts as first saved in Traditional Chinese. A built-in still equal to
-    /// this was never edited, so it is switched to the app's current language.
-    static let builtInSource: [String: (label: String, content: String)] = [
-        "qp-summary": ("總結重點", "請把以上內容整理成 3～5 條核心結論，以及下一步的行動項目。"),
-        "qp-polish": ("潤飾文字", "請幫我把下面這段文字改寫得更清楚、自然、簡潔："),
-        "qp-translate": ("中英互譯", "請將以下內容自然、道地地翻譯成英文（若原文是英文，則翻譯成台灣用語的繁體中文）："),
-        "qp-review": ("程式碼審查", "請以資深工程師的角度審查以下方案或程式碼，只列出高優先順序的風險與最小幅度的修改建議："),
-    ]
+    /// One built-in prompt in each language the app shows. The app's own four (qp-*) and
+    /// the desktop app's four defaults, which arrive with imported backups.
+    struct BuiltIn {
+        let id: String?
+        let hant: (label: String, content: String)
+        let hans: (label: String, content: String)
+        let en: (label: String, content: String)
+    }
 
-    /// Replaces unedited built-in prompts with the current language's text.
+    static let builtIns: [BuiltIn] = {
+        func desktop(_ hans: (String, String), _ en: (String, String)) -> BuiltIn {
+            BuiltIn(id: nil,
+                    hant: (ZhTW.shared.convert(hans.0), ZhTW.shared.convert(hans.1)),
+                    hans: hans, en: en)
+        }
+        return [
+            BuiltIn(id: "qp-summary",
+                    hant: ("總結重點", "請把以上內容整理成 3～5 條核心結論，以及下一步的行動項目。"),
+                    hans: ("总结重点", "请把以上内容整理成 3～5 条核心结论，以及下一步的行动项目。"),
+                    en: ("Summarize", "Summarize the above into 3–5 key conclusions, plus next-step action items.")),
+            BuiltIn(id: "qp-polish",
+                    hant: ("潤飾文字", "請幫我把下面這段文字改寫得更清楚、自然、簡潔："),
+                    hans: ("润饰文字", "请帮我把下面这段文字改写得更清楚、自然、简洁："),
+                    en: ("Polish text", "Rewrite the following text to be clearer, more natural and more concise:")),
+            BuiltIn(id: "qp-translate",
+                    hant: ("中英互譯", "請將以下內容自然、道地地翻譯成英文（若原文是英文，則翻譯成台灣用語的繁體中文）："),
+                    hans: ("中英互译", "请将以下内容自然、地道地翻译成英文（若原文是英文，则翻译成简体中文）："),
+                    en: ("Translate", "Translate the following into natural, idiomatic English (if it is already in English, translate it into natural Chinese):")),
+            BuiltIn(id: "qp-review",
+                    hant: ("程式碼審查", "請以資深工程師的角度審查以下方案或程式碼，只列出高優先順序的風險與最小幅度的修改建議："),
+                    hans: ("代码审查", "请以资深工程师的角度审查以下方案或代码，只列出高优先级的风险与最小幅度的修改建议："),
+                    en: ("Code review", "Review the following plan or code as a senior engineer. List only high-priority risks and the smallest changes that fix them:")),
+            desktop(("总结要点", "请将上述内容提炼为 3~5 条核心结论，并列出下一步行动项："),
+                    ("Key points", "Condense the above into 3–5 core conclusions and list the next action items:")),
+            desktop(("核查来源", "请逐条核查上述结论中的关键事实与数据来源，标出不确定项："),
+                    ("Check sources", "Check the key facts and data sources behind the conclusions above one by one, and flag anything uncertain:")),
+            desktop(("转成表格", "请把上述信息整理为结构化 Markdown 对比表格，突出差异与结论："),
+                    ("Make a table", "Organize the above into a structured Markdown comparison table that highlights differences and conclusions:")),
+            desktop(("继续深入", "请顺着当前思路继续展开细节，补充可执行方案与潜在风险："),
+                    ("Go deeper", "Continue along the current line of thought in more detail, adding actionable plans and potential risks:")),
+        ]
+    }()
+
+    /// Switches built-in prompts the user never edited (they still match one of the
+    /// languages word for word) to the language the app shows now. Edited and
+    /// user-made prompts are left alone.
     static func localizingBuiltIns(_ prompts: [QuickPrompt]) -> [QuickPrompt] {
-        prompts.map { p in
-            guard let src = builtInSource[p.id], p.label == src.label, p.content == src.content,
-                  let fresh = defaults.first(where: { $0.id == p.id }) else { return p }
-            return fresh
+        let lang = AppLanguage.active
+        return prompts.map { p in
+            let label = p.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            let content = p.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let b = builtIns.first(where: { b in
+                [b.hant, b.hans, b.en].contains { $0.label == label && $0.content == content }
+            }) else { return p }
+            let target = lang.hasPrefix("zh-Hant") ? b.hant : lang.hasPrefix("zh-Hans") ? b.hans : b.en
+            return QuickPrompt(id: p.id, label: target.label, content: target.content)
         }
     }
 
@@ -348,12 +389,15 @@ struct AppSettings: Codable, Equatable {
     /// Set after the user first drags an account: from then on the list follows the order of
     /// `accounts` (pinned first) instead of creation time.
     var accountOrderManual: Bool = false
+    /// Look for a newer build on the public download branch (at most every 12 hours).
+    var autoCheckUpdates: Bool = true
 
     enum CodingKeys: String, CodingKey {
         case maxWarmWebViews, desktopUserAgent, notificationsEnabled, quickPrompts, webDav
         case autoApproveEnabled, autoApprovePreferAlways, autoApproveAllTools
         case patrolIntervalMinutes, backgroundPatrol, zhTWMigrated, darkMode
         case accountOrderManual
+        case autoCheckUpdates
     }
 
     init() {}
@@ -374,6 +418,7 @@ struct AppSettings: Codable, Equatable {
         let mode: String = c.value(.darkMode, "system")
         darkMode = ["system", "light", "dark"].contains(mode) ? mode : "system"
         accountOrderManual = c.value(.accountOrderManual, false)
+        autoCheckUpdates = c.value(.autoCheckUpdates, true)
     }
 }
 

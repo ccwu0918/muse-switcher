@@ -10,6 +10,7 @@ struct RootView: View {
     @State private var showAdd = false
     @State private var showSettings = false
     @State private var editing: AccountRecord?
+    @EnvironmentObject var updates: UpdateChecker
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -37,6 +38,22 @@ struct RootView: View {
             if store.state.settings.darkMode == "system" { pool.applyDarkModeToAll() }
         }
         .toastOverlay(store)
+        .alert(item: $updates.available) { info in
+            Alert(
+                title: Text("有新版本：\(info.version)（build \(info.build)）"),
+                message: Text(updateMessage(info)),
+                primaryButton: .default(Text("下載")) { updates.openDownload(info) },
+                secondaryButton: .cancel(Text("略過此版本")) { updates.skip(info) }
+            )
+        }
+        .onAppear { updates.checkIfDue(enabled: store.state.settings.autoCheckUpdates) }
+    }
+
+    private func updateMessage(_ info: UpdateInfo) -> String {
+        var parts = [String(localized: "目前版本：\(UpdateChecker.versionText)")]
+        if let notes = info.notes, !notes.isEmpty { parts.append(String(notes.prefix(600))) }
+        parts.append(String(localized: "下載後用 Sideloadly 等工具以同一個 Apple ID 覆蓋安裝，資料會保留。"))
+        return parts.joined(separator: "\n\n")
     }
 }
 

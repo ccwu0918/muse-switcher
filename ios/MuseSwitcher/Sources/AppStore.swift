@@ -13,6 +13,7 @@ final class AppStore: ObservableObject {
     let pool = WebViewPool()
     let batch = BatchRunner()
     let patrol = PatrolService()
+    let updates = UpdateChecker()
     /// True only when the app is really in the background (not for a screenshot or Control Center).
     var appInBackground = false {
         didSet { if appInBackground != oldValue { batch.backgroundChanged(appInBackground) } }
@@ -26,6 +27,7 @@ final class AppStore: ObservableObject {
             if appIsActive != oldValue {
                 patrol.appActiveChanged(appIsActive)
             }
+            if appIsActive { updates.checkIfDue(enabled: state.settings.autoCheckUpdates) }
         }
     }
 

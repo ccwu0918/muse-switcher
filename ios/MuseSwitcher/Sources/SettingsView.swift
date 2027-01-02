@@ -27,6 +27,7 @@ struct SettingsView: View {
     @State private var editingPrompt: QuickPrompt?
     @State private var addingPrompt = false
     @State private var language = AppLanguage.current
+    @EnvironmentObject var updates: UpdateChecker
     @State private var askRestart = false
 
     // Backup
@@ -358,7 +359,21 @@ struct SettingsView: View {
 
     private var aboutSection: some View {
         Section("關於") {
-            LabeledContent("版本", value: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "-")
+            LabeledContent("版本", value: UpdateChecker.versionText)
+            Toggle("自動檢查更新", isOn: Binding(
+                get: { store.state.settings.autoCheckUpdates },
+                set: { v in store.updateSettings { $0.autoCheckUpdates = v } }))
+            Button {
+                Task {
+                    if let msg = await updates.check(manual: true) { store.show(msg) }
+                }
+            } label: {
+                HStack {
+                    Text("檢查更新")
+                    if updates.checking { Spacer(); ProgressView() }
+                }
+            }
+            .disabled(updates.checking)
             Text("這是 Muse Switcher 的非官方 iOS 移植版（台灣繁體中文），以 lucaisgrowing/muse-switcher（MIT 授權）的 Android 版為基礎。與 Meta 無關。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
